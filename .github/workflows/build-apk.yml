@@ -18,11 +18,45 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Pre-flight repository checks
+        run: |
+          echo "=== Runner resources ==="
+          nproc
+          free -h
+          df -h .
+          echo "=== Required project files ==="
+          MISSING=0
+          for f in \
+            "settings.gradle.kts" \
+            "build.gradle.kts" \
+            "app/build.gradle.kts" \
+            "gradle/libs.versions.toml" \
+            "app/src/main/AndroidManifest.xml" \
+            "app/src/main/res/values/firebase_applet_config.xml" \
+            "app/src/main/res/font/playfair_display.ttf" \
+            "app/src/main/res/font/plus_jakarta_sans.ttf" \
+            "app/google-services.json"; do
+            if [ -f "$f" ]; then
+              echo "OK: $f"
+            else
+              echo "::error::MISSING required file: $f"
+              MISSING=1
+            fi
+          done
+          if [ -s "debug.keystore.base64" ]; then
+            echo "OK: debug.keystore.base64"
+          else
+            echo "::warning::debug.keystore.base64 missing or empty; fallback debug keystore will be generated (Google Sign-In SHA-1 will differ)."
+          fi
+          if [ "$MISSING" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Configure Android SDK and accept licenses
         run: |
@@ -34,12 +68,15 @@ jobs:
             SDKMANAGER="$(command -v sdkmanager || true)"
           fi
           if [ -z "$SDKMANAGER" ]; then
-            echo "sdkmanager not found under $SDK_ROOT"
+            echo "::error::sdkmanager not found under $SDK_ROOT"
             exit 1
           fi
           mkdir -p "$SDK_ROOT/licenses"
           set +o pipefail
           yes | "$SDKMANAGER" --licenses > /dev/null || true
+          echo "Installing platform-tools, build-tools;37.0.0, and platforms;android-37.0..."
+          "$SDKMANAGER" "platform-tools" "build-tools;37.0.0" "platforms;android-37.0" || \
+            echo "::warning::Explicit SDK package install returned non-zero; Gradle will attempt auto-download."
           echo "Configured Android SDK at $SDK_ROOT using $SDKMANAGER"
 
       - name: Set up Gradle
@@ -47,7 +84,7 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Restore debug keystore
+      - name: Restore and verify debug keystore
         run: |
           if [ -f debug.keystore ]; then
             echo "debug.keystore already present"
@@ -66,18 +103,62 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
             echo "Generated fallback debug.keystore"
           fi
-          if [ ! -f app/google-services.json ]; then
-            echo "::warning::app/google-services.json is missing from the repository"
-          fi
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey | head -n 5
 
       - name: Build Debug APK
         run: |
+          TOTAL_MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+          if [ "$TOTAL_MEM_MB" -ge 12000 ]; then
+            HEAP="4g"
+          else
+            HEAP="3g"
+          fi
+          echo "Using Gradle heap -Xmx${HEAP} (runner RAM: ${TOTAL_MEM_MB} MB)"
+          set +e
           if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x gradlew
-            ./gradlew :app:assembleDebug --stacktrace
+            GRADLE_CMD="./gradlew"
           else
-            gradle :app:assembleDebug --stacktrace
+            GRADLE_CMD="gradle"
           fi
+          $GRADLE_CMD :app:assembleDebug \
+            --no-daemon \
+            --no-configuration-cache \
+            --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx${HEAP} -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.workers.max=2 \
+            2>&1 | tee gradle-build.log
+          BUILD_EXIT=${PIPESTATUS[0]}
+          set -e
+          if [ "$BUILD_EXIT" -ne 0 ]; then
+            echo "=== FAILURE SUMMARY ==="
+            grep -nE "^FAILURE:|^\* What went wrong:|^\* Try:|^Caused by:|^e: |Unresolved reference|OutOfMemoryError|Keystore|AAPT|ERROR:|Exception:" gradle-build.log | tail -n 60 || true
+            echo "=== LAST 40 LINES BEFORE STACKTRACE ==="
+            grep -n -m 1 "^\* Exception is:" gradle-build.log | cut -d: -f1 | while read -r line; do
+              start=$((line > 40 ? line - 40 : 1))
+              sed -n "${start},${line}p" gradle-build.log
+            done || true
+            exit "$BUILD_EXIT"
+          fi
+
+      - name: Verify Debug APK
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          ls -lh "$APK"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK"
+          fi
+
+      - name: Upload Build Log on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-build-log
+          path: gradle-build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
