@@ -1,0 +1,6 @@
+{
+  "name": "JustUs",
+  "description": "A private two-person space for couples with real-time chat, voice messages, photo memories, countdowns, and live location & activity sharing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

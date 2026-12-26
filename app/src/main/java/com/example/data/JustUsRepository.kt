@@ -1,0 +1,830 @@
+package com.example.data
+
+import android.content.Context
+import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.security.SecureRandom
+import java.util.Date
+
+class JustUsRepository(private val db: FirebaseFirestore) {
+
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private val auth = Firebase.auth
+    private val secureRandom = SecureRandom()
+
+    private fun requireUserId(): String =
+        auth.currentUser?.uid
+            ?: throw IllegalStateException("Please sign in with Google to continue.")
+
+    private fun generateInviteCode(): String {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        fun chunk(len: Int): String = buildString(len) {
+            repeat(len) { append(alphabet[secureRandom.nextInt(alphabet.length)]) }
+        }
+        return "LOVE-${chunk(4)}-${chunk(4)}"
+    }
+
+    // --- Profile ---
+
+    suspend fun ensureUserProfile(): Result<UserProfile> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val email = auth.currentUser?.email ?: "$uid@justus.app"
+        val defaultName = auth.currentUser?.displayName?.trim()?.take(60)
+            ?.ifBlank { email.substringBefore('@').take(30) }
+            ?: "My Love"
+        val docRef = db.collection("users").document(uid)
+        return try {
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                val payload = mapOf(
+                    "userId" to uid,
+                    "email" to email.take(160),
+                    "displayName" to defaultName.ifBlank { "My Love" },
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
+                Result.success(UserProfile(id = uid, userId = uid, email = email, displayName = defaultName))
+            } else {
+                val profile = snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: UserProfile(id = uid, userId = uid, email = email, displayName = defaultName)
+                Result.success(profile)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
+        val path = "users/$userId"
+        emitAll(
+            db.collection("users").document(userId)
+                .snapshots()
+                .map { it.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .catch { error ->
+                    handleFlowError(error, OperationType.GET, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun updateProfile(
+        displayName: String,
+        avatarBase64: String? = null,
+        coupleId: String? = null
+    ): Result<Unit> {
+        var path = "users/unknown"
+        return try {
+            val uid = requireUserId()
+            val cleanName = displayName.trim().take(60)
+            require(cleanName.isNotEmpty()) { "Display name cannot be empty." }
+            val userRef = db.collection("users").document(uid)
+            path = userRef.path
+            val batch = db.batch()
+            val userUpdates = mutableMapOf<String, Any>(
+                "displayName" to cleanName,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (avatarBase64 != null) {
+                userUpdates["avatarBase64"] = avatarBase64
+            }
+            batch.update(userRef, userUpdates)
+            if (!coupleId.isNullOrBlank()) {
+                val memberRef = db.collection("couples").document(coupleId)
+                    .collection("members").document(uid)
+                val memberUpdates = mutableMapOf<String, Any>(
+                    "displayName" to cleanName,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (avatarBase64 != null) {
+                    memberUpdates["avatarBase64"] = avatarBase64
+                }
+                batch.update(memberRef, memberUpdates)
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Couple Space & Atomic Two-Person Pairing ---
+
+    fun observeCoupleSpace(userId: String): Flow<CoupleSpace?> = flow {
+        val path = "couples"
+        emitAll(
+            db.collection("couples")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(CoupleSpace::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .firstOrNull()
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    fun observeMembers(coupleId: String, userId: String): Flow<List<CoupleMember>> = flow {
+        val path = "couples/$coupleId/members"
+        emitAll(
+            db.collection("couples").document(coupleId).collection("members")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(CoupleMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun createCoupleSpace(displayName: String, avatarBase64: String?): Result<String> {
+        var path = "couples"
+        return try {
+            val uid = requireUserId()
+            val cleanName = displayName.trim().take(60).ifBlank { "My Love" }
+            val coupleRef = db.collection("couples").document()
+            val coupleId = coupleRef.id
+            val inviteCode = generateInviteCode()
+            path = coupleRef.path
+
+            val batch = db.batch()
+            batch.set(
+                coupleRef,
+                mapOf(
+                    "createdBy" to uid,
+                    "memberUids" to listOf(uid),
+                    "activeInviteCode" to inviteCode,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            val memberMap = mutableMapOf<String, Any?>(
+                "userId" to uid,
+                "coupleId" to coupleId,
+                "memberUids" to listOf(uid),
+                "displayName" to cleanName,
+                "avatarBase64" to avatarBase64,
+                "typing" to false,
+                "locationSharingEnabled" to false,
+                "activitySharingEnabled" to false,
+                "activityMode" to ActivityMode.OFF.name,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null } as Map<String, Any>
+            batch.set(coupleRef.collection("members").document(uid), memberMap)
+            batch.update(
+                db.collection("users").document(uid),
+                mapOf("coupleId" to coupleId, "updatedAt" to FieldValue.serverTimestamp())
+            )
+            batch.commit().await()
+
+            // Create invite doc after couple exists so rules' isCoupleMember() sees the couple
+            val expiresAt = Timestamp(Date(System.currentTimeMillis() + 7L * 24L * 60L * 60L * 1000L))
+            db.collection("invites").document(inviteCode).set(
+                mapOf(
+                    "coupleId" to coupleId,
+                    "createdBy" to uid,
+                    "active" to true,
+                    "expiresAt" to expiresAt,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            Result.success(inviteCode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun regenerateInviteCode(couple: CoupleSpace): Result<String> {
+        var path = "invites"
+        return try {
+            val uid = requireUserId()
+            require(couple.memberUids.size == 1) { "Your private space already has 2/2 members." }
+            val newCode = generateInviteCode()
+            val expiresAt = Timestamp(Date(System.currentTimeMillis() + 7L * 24L * 60L * 60L * 1000L))
+            val batch = db.batch()
+            if (!couple.activeInviteCode.isNullOrBlank()) {
+                val oldInviteRef = db.collection("invites").document(couple.activeInviteCode)
+                batch.update(
+                    oldInviteRef,
+                    mapOf("active" to false, "updatedAt" to FieldValue.serverTimestamp())
+                )
+            }
+            val newInviteRef = db.collection("invites").document(newCode)
+            path = newInviteRef.path
+            batch.set(
+                newInviteRef,
+                mapOf(
+                    "coupleId" to couple.id,
+                    "createdBy" to uid,
+                    "active" to true,
+                    "expiresAt" to expiresAt,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                db.collection("couples").document(couple.id),
+                mapOf(
+                    "activeInviteCode" to newCode,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(newCode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun joinCoupleWithInvite(
+        rawCode: String,
+        displayName: String,
+        avatarBase64: String?
+    ): Result<Unit> {
+        var path = "invites"
+        return try {
+            val uid = requireUserId()
+            val code = rawCode.trim().uppercase()
+            require(code.matches(Regex("^LOVE-[A-Z0-9]{4}-[A-Z0-9]{4}$"))) {
+                "Enter a valid code like LOVE-82K9-PQ7X."
+            }
+            val inviteRef = db.collection("invites").document(code)
+            path = inviteRef.path
+            val inviteSnap = inviteRef.get().await()
+            if (!inviteSnap.exists()) {
+                return Result.failure(IllegalArgumentException("Invitation code not found."))
+            }
+            val invite = inviteSnap.toObject(CoupleInvite::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: return Result.failure(IllegalArgumentException("Invalid invitation code."))
+            if (!invite.active) {
+                return Result.failure(IllegalStateException("This invitation code has already been used or revoked."))
+            }
+            val expMs = invite.expiresAt?.toDate()?.time ?: 0L
+            if (expMs <= System.currentTimeMillis()) {
+                return Result.failure(IllegalStateException("This invitation code has expired."))
+            }
+            if (invite.createdBy == uid) {
+                return Result.failure(IllegalStateException("You cannot join your own invitation code. Share it with your partner!"))
+            }
+
+            val coupleRef = db.collection("couples").document(invite.coupleId)
+            val newMembers = listOf(invite.createdBy, uid)
+            val cleanName = displayName.trim().take(60).ifBlank { "My Love" }
+
+            val batch = db.batch()
+            batch.update(
+                inviteRef,
+                mapOf(
+                    "active" to false,
+                    "usedBy" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                coupleRef,
+                mapOf(
+                    "memberUids" to newMembers,
+                    "activeInviteCode" to FieldValue.delete(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            val partnerMemberMap = mutableMapOf<String, Any?>(
+                "userId" to uid,
+                "coupleId" to invite.coupleId,
+                "memberUids" to newMembers,
+                "displayName" to cleanName,
+                "avatarBase64" to avatarBase64,
+                "typing" to false,
+                "locationSharingEnabled" to false,
+                "activitySharingEnabled" to false,
+                "activityMode" to ActivityMode.OFF.name,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null } as Map<String, Any>
+            batch.set(coupleRef.collection("members").document(uid), partnerMemberMap)
+            batch.update(
+                coupleRef.collection("members").document(invite.createdBy),
+                mapOf(
+                    "memberUids" to newMembers,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                db.collection("users").document(uid),
+                mapOf("coupleId" to invite.coupleId, "updatedAt" to FieldValue.serverTimestamp())
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * When partner #2 joins after partner #1 created pre-join notes/memories/dates,
+     * sync denormalized memberUids so both partners see everything immediately.
+     */
+    suspend fun syncPreJoinMemberUids(couple: CoupleSpace) {
+        if (couple.memberUids.size != 2) return
+        val uid = auth.currentUser?.uid ?: return
+        val collections = listOf("messages", "memories", "dates")
+        for (col in collections) {
+            runCatching {
+                val snap = db.collection("couples").document(couple.id).collection(col)
+                    .whereArrayContains("memberUids", uid)
+                    .get().await()
+                val batch = db.batch()
+                var count = 0
+                for (doc in snap.documents) {
+                    val existingUids = (doc.get("memberUids") as? List<*>)?.filterIsInstance<String>().orEmpty()
+                    if (existingUids.size == 1) {
+                        batch.update(
+                            doc.reference,
+                            mapOf(
+                                "memberUids" to couple.memberUids,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        count++
+                    }
+                }
+                if (count > 0) batch.commit().await()
+            }
+        }
+    }
+
+    // --- Chat Messages ---
+
+    fun observeMessages(coupleId: String, userId: String): Flow<List<ChatMessage>> = flow {
+        val path = "couples/$coupleId/messages"
+        emitAll(
+            db.collection("couples").document(coupleId).collection("messages")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun sendMessage(
+        couple: CoupleSpace,
+        senderName: String,
+        type: MessageType,
+        body: String,
+        mediaBase64: String? = null,
+        mediaMimeType: String? = null,
+        fileName: String? = null,
+        durationSec: Long? = null,
+        replyTo: ChatMessage? = null
+    ): Result<Unit> {
+        var path = "couples/${couple.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val cleanBody = body.trim().take(2000)
+            require(cleanBody.isNotEmpty() || !mediaBase64.isNullOrBlank()) { "Cannot send an empty message." }
+            val docRef = db.collection("couples").document(couple.id).collection("messages").document()
+            path = docRef.path
+            val payload = mutableMapOf<String, Any?>(
+                "coupleId" to couple.id,
+                "senderUid" to uid,
+                "senderName" to senderName.trim().take(60).ifBlank { "My Love" },
+                "memberUids" to couple.memberUids,
+                "messageType" to type.name,
+                "body" to cleanBody,
+                "mediaBase64" to mediaBase64,
+                "mediaMimeType" to mediaMimeType?.take(80),
+                "fileName" to fileName?.take(120),
+                "durationSec" to durationSec?.coerceIn(0L, 300L),
+                "replyToId" to replyTo?.id?.takeIf { it.isNotBlank() },
+                "replyToPreview" to replyTo?.let {
+                    (it.body.ifBlank { it.fileName ?: it.parsedType.name }).take(120)
+                },
+                "seenByUids" to listOf(uid),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null } as Map<String, Any>
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markMessagesSeen(coupleId: String, messages: List<ChatMessage>): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        val unseen = messages.filter { it.senderUid != uid && uid !in it.seenByUids }
+        if (unseen.isEmpty()) return Result.success(Unit)
+        return try {
+            val batch = db.batch()
+            unseen.take(20).forEach { msg ->
+                val updatedSeen = (msg.seenByUids + uid).distinct().take(2)
+                batch.update(
+                    db.collection("couples").document(coupleId).collection("messages").document(msg.id),
+                    mapOf("seenByUids" to updatedSeen, "updatedAt" to FieldValue.serverTimestamp())
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "couples/$coupleId/messages")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteMessage(coupleId: String, messageId: String): Result<Unit> {
+        val path = "couples/$coupleId/messages/$messageId"
+        return try {
+            requireUserId()
+            db.document(path).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Typing, Live Location & Activity Status ---
+
+    suspend fun setTyping(coupleId: String, typing: Boolean) {
+        val uid = auth.currentUser?.uid ?: return
+        runCatching {
+            db.collection("couples").document(coupleId).collection("members").document(uid)
+                .update(mapOf("typing" to typing, "updatedAt" to FieldValue.serverTimestamp()))
+                .await()
+        }
+    }
+
+    suspend fun updateLiveLocation(coupleId: String, latitude: Double, longitude: Double): Result<Unit> {
+        var path = "couples/$coupleId/members"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("couples").document(coupleId).collection("members").document(uid)
+            path = ref.path
+            ref.update(
+                mapOf(
+                    "locationSharingEnabled" to true,
+                    "latitude" to latitude,
+                    "longitude" to longitude,
+                    "locationUpdatedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearLiveLocation(coupleId: String): Result<Unit> {
+        var path = "couples/$coupleId/members"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("couples").document(coupleId).collection("members").document(uid)
+            path = ref.path
+            ref.update(
+                mapOf(
+                    "locationSharingEnabled" to false,
+                    "latitude" to FieldValue.delete(),
+                    "longitude" to FieldValue.delete(),
+                    "locationUpdatedAt" to FieldValue.delete(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateActivityStatus(
+        coupleId: String,
+        label: String,
+        appName: String,
+        mode: ActivityMode
+    ): Result<Unit> {
+        var path = "couples/$coupleId/members"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("couples").document(coupleId).collection("members").document(uid)
+            path = ref.path
+            val updates = mutableMapOf<String, Any>(
+                "activitySharingEnabled" to (mode != ActivityMode.OFF),
+                "activityMode" to mode.name,
+                "activityUpdatedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (mode == ActivityMode.OFF) {
+                updates["activityLabel"] = FieldValue.delete()
+                updates["activityAppName"] = FieldValue.delete()
+                updates["activityUpdatedAt"] = FieldValue.delete()
+            } else {
+                updates["activityLabel"] = label.trim().take(100)
+                if (appName.isNotBlank()) {
+                    updates["activityAppName"] = appName.trim().take(60)
+                } else {
+                    updates["activityAppName"] = FieldValue.delete()
+                }
+            }
+            ref.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Memories ---
+
+    fun observeMemories(coupleId: String, userId: String): Flow<List<MemoryItem>> = flow {
+        val path = "couples/$coupleId/memories"
+        emitAll(
+            db.collection("couples").document(coupleId).collection("memories")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(MemoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.dateMillis }
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun addMemory(
+        couple: CoupleSpace,
+        authorName: String,
+        title: String,
+        caption: String,
+        type: MemoryType,
+        dateMillis: Long,
+        mediaBase64: String? = null,
+        mediaMimeType: String? = null,
+        durationSec: Long? = null
+    ): Result<Unit> {
+        var path = "couples/${couple.id}/memories"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = title.trim().take(100)
+            require(cleanTitle.isNotEmpty()) { "Please enter a title for this memory." }
+            val ref = db.collection("couples").document(couple.id).collection("memories").document()
+            path = ref.path
+            val payload = mutableMapOf<String, Any?>(
+                "coupleId" to couple.id,
+                "authorUid" to uid,
+                "authorName" to authorName.trim().take(60).ifBlank { "My Love" },
+                "memberUids" to couple.memberUids,
+                "title" to cleanTitle,
+                "caption" to caption.trim().take(1000),
+                "memoryType" to type.name,
+                "mediaBase64" to mediaBase64,
+                "mediaMimeType" to mediaMimeType?.take(80),
+                "durationSec" to durationSec?.coerceIn(0L, 300L),
+                "dateMillis" to dateMillis.coerceAtLeast(1L),
+                "favorite" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null } as Map<String, Any>
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleMemoryFavorite(coupleId: String, memoryId: String, favorite: Boolean): Result<Unit> {
+        val path = "couples/$coupleId/memories/$memoryId"
+        return try {
+            requireUserId()
+            db.document(path).update(
+                mapOf("favorite" to favorite, "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteMemory(coupleId: String, memoryId: String): Result<Unit> {
+        val path = "couples/$coupleId/memories/$memoryId"
+        return try {
+            requireUserId()
+            db.document(path).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Countdowns & Special Dates ---
+
+    fun observeSpecialDates(coupleId: String, userId: String): Flow<List<SpecialDate>> = flow {
+        val path = "couples/$coupleId/dates"
+        emitAll(
+            db.collection("couples").document(coupleId).collection("dates")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(SpecialDate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { MediaUtils.daysUntil(it.targetDateMillis, it.recurringYearly) }
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun addSpecialDate(
+        couple: CoupleSpace,
+        title: String,
+        note: String,
+        type: DateType,
+        targetDateMillis: Long,
+        recurringYearly: Boolean
+    ): Result<Unit> {
+        var path = "couples/${couple.id}/dates"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = title.trim().take(80)
+            require(cleanTitle.isNotEmpty()) { "Please enter a title for this date." }
+            val ref = db.collection("couples").document(couple.id).collection("dates").document()
+            path = ref.path
+            ref.set(
+                mapOf(
+                    "coupleId" to couple.id,
+                    "authorUid" to uid,
+                    "memberUids" to couple.memberUids,
+                    "title" to cleanTitle,
+                    "note" to note.trim().take(300),
+                    "dateType" to type.name,
+                    "targetDateMillis" to targetDateMillis.coerceAtLeast(1L),
+                    "recurringYearly" to recurringYearly,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSpecialDate(coupleId: String, dateId: String): Result<Unit> {
+        val path = "couples/$coupleId/dates/$dateId"
+        return try {
+            requireUserId()
+            db.document(path).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Love Touches ---
+
+    fun observeTouches(coupleId: String, userId: String): Flow<List<LoveTouch>> = flow {
+        val path = "couples/$coupleId/touches"
+        emitAll(
+            db.collection("couples").document(coupleId).collection("touches")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(LoveTouch::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun sendLoveTouch(
+        couple: CoupleSpace,
+        senderName: String,
+        emoji: String,
+        label: String
+    ): Result<Unit> {
+        var path = "couples/${couple.id}/touches"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("couples").document(couple.id).collection("touches").document()
+            path = ref.path
+            ref.set(
+                mapOf(
+                    "coupleId" to couple.id,
+                    "senderUid" to uid,
+                    "senderName" to senderName.trim().take(60).ifBlank { "My Love" },
+                    "memberUids" to couple.memberUids,
+                    "emoji" to emoji.take(16),
+                    "label" to label.take(60),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Privacy teardown on sign out (PDF page 67 fix!) ---
+
+    suspend fun clearAllSharingOnSignOut(coupleId: String?) {
+        if (coupleId.isNullOrBlank()) return
+        runCatching { clearLiveLocation(coupleId) }
+        runCatching { updateActivityStatus(coupleId, "", "", ActivityMode.OFF) }
+        runCatching { setTyping(coupleId, false) }
+    }
+
+    private fun handleFlowError(error: Throwable, op: OperationType, path: String, expectedUid: String) {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<com.google.firebase.firestore.FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) return
+        val exceptionToLog = firestoreError ?: (error as? Exception)
+        if (exceptionToLog != null && auth.currentUser?.uid == expectedUid) {
+            handleFirestoreError(exceptionToLog, op, path)
+        }
+    }
+}

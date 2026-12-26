@@ -1,0 +1,183 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private owner-only user profile containing email PII and current couple space link.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "email": { "type": "string", "description": "Owner email address (private PII)." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "avatarBase64": { "type": "string", "description": "Optional compressed JPEG avatar encoded as base64." },
+        "coupleId": { "type": "string", "description": "Optional linked couple space document ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on edits." }
+      },
+      "required": ["userId", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "CoupleSpace": {
+      "title": "CoupleSpace",
+      "description": "Private two-person couple room enforced to a maximum of 2 members.",
+      "type": "object",
+      "properties": {
+        "createdBy": { "type": "string", "description": "UID of the creator." },
+        "memberUids": { "type": "array", "description": "Bounded list of 1 or 2 member UIDs." },
+        "activeInviteCode": { "type": "string", "description": "Currently active human-readable invite code (LOVE-XXXX-XXXX)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on edits." }
+      },
+      "required": ["createdBy", "memberUids", "createdAt", "updatedAt"]
+    },
+    "CoupleInvite": {
+      "title": "CoupleInvite",
+      "description": "Single-use, 7-day expiring invitation code for joining a private couple space.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "description": "Target couple space ID." },
+        "createdBy": { "type": "string", "description": "Creator UID." },
+        "active": { "type": "boolean", "description": "True while unused and not revoked." },
+        "usedBy": { "type": "string", "description": "UID of partner who redeemed the invite." },
+        "expiresAt": { "type": "string", "format": "date-time", "description": "Expiration timestamp (up to 7 days from creation)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on changes." }
+      },
+      "required": ["coupleId", "createdBy", "active", "expiresAt", "createdAt", "updatedAt"]
+    },
+    "CoupleMember": {
+      "title": "CoupleMember",
+      "description": "Partner profile, typing indicator, voluntary live location, and activity sharing status.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID of this member." },
+        "coupleId": { "type": "string", "description": "Parent couple space ID." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs (size 1 or 2) for O(1) list queries." },
+        "displayName": { "type": "string", "description": "Display name shown to partner." },
+        "avatarBase64": { "type": "string", "description": "Optional compressed JPEG avatar base64." },
+        "typing": { "type": "boolean", "description": "True while composing a chat message." },
+        "locationSharingEnabled": { "type": "boolean", "description": "Independent live location sharing switch." },
+        "latitude": { "type": "number", "description": "Latest shared latitude (cleared when OFF)." },
+        "longitude": { "type": "number", "description": "Latest shared longitude (cleared when OFF)." },
+        "locationUpdatedAt": { "type": "string", "format": "date-time", "description": "Timestamp of last shared location update." },
+        "activitySharingEnabled": { "type": "boolean", "description": "Independent activity status sharing switch." },
+        "activityLabel": { "type": "string", "description": "Current voluntary or auto-detected activity label." },
+        "activityAppName": { "type": "string", "description": "Optional app name shared with partner." },
+        "activityMode": { "type": "string", "enum": ["OFF", "MANUAL", "AUTO"], "description": "Activity sharing mode." },
+        "activityUpdatedAt": { "type": "string", "format": "date-time", "description": "Timestamp of last activity update." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on edits." }
+      },
+      "required": ["userId", "coupleId", "memberUids", "displayName", "typing", "locationSharingEnabled", "activitySharingEnabled", "activityMode", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Private couple chat message supporting text, photos, voice notes, files, replies, and read receipts.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "description": "Parent couple ID." },
+        "senderUid": { "type": "string", "description": "Sender UID." },
+        "senderName": { "type": "string", "description": "Sender display name." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs (size 1 or 2)." },
+        "messageType": { "type": "string", "enum": ["TEXT", "IMAGE", "VOICE", "FILE", "LOVE_NOTE"], "description": "Type of chat message." },
+        "body": { "type": "string", "description": "Text content or caption." },
+        "mediaBase64": { "type": "string", "description": "Optional compressed image, voice note, or small file base64." },
+        "mediaMimeType": { "type": "string", "description": "MIME type of attached media." },
+        "fileName": { "type": "string", "description": "Original attachment filename." },
+        "durationSec": { "type": "integer", "description": "Duration in seconds for voice notes." },
+        "replyToId": { "type": "string", "description": "Optional replied message ID." },
+        "replyToPreview": { "type": "string", "description": "Short preview text of replied message." },
+        "seenByUids": { "type": "array", "description": "Bounded list of up to 2 UIDs who have seen the message." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on read receipt." }
+      },
+      "required": ["coupleId", "senderUid", "senderName", "memberUids", "messageType", "body", "seenByUids", "createdAt", "updatedAt"]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "Shared scrapbook memory item (photo, note, voice memory, or milestone).",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "description": "Parent couple ID." },
+        "authorUid": { "type": "string", "description": "Author UID." },
+        "authorName": { "type": "string", "description": "Author display name." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs (size 1 or 2)." },
+        "title": { "type": "string", "description": "Memory title." },
+        "caption": { "type": "string", "description": "Memory story or note." },
+        "memoryType": { "type": "string", "enum": ["PHOTO", "NOTE", "VOICE", "MILESTONE"], "description": "Memory category." },
+        "mediaBase64": { "type": "string", "description": "Optional compressed photo or voice note base64." },
+        "mediaMimeType": { "type": "string", "description": "Optional MIME type." },
+        "durationSec": { "type": "integer", "description": "Optional voice duration in seconds." },
+        "dateMillis": { "type": "integer", "description": "Moment date epoch millis." },
+        "favorite": { "type": "boolean", "description": "True if favorited by couple." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on edits." }
+      },
+      "required": ["coupleId", "authorUid", "authorName", "memberUids", "title", "caption", "memoryType", "dateMillis", "favorite", "createdAt", "updatedAt"]
+    },
+    "SpecialDate": {
+      "title": "SpecialDate",
+      "description": "Anniversary, next meeting, or shared calendar countdown date.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "description": "Parent couple ID." },
+        "authorUid": { "type": "string", "description": "Creator UID." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs (size 1 or 2)." },
+        "title": { "type": "string", "description": "Countdown event title." },
+        "note": { "type": "string", "description": "Romantic note or location details." },
+        "dateType": { "type": "string", "enum": ["ANNIVERSARY", "NEXT_MEETING", "SPECIAL_DATE"], "description": "Countdown category." },
+        "targetDateMillis": { "type": "integer", "description": "Target date epoch millis." },
+        "recurringYearly": { "type": "boolean", "description": "Repeats annually." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on edits." }
+      },
+      "required": ["coupleId", "authorUid", "memberUids", "title", "note", "dateType", "targetDateMillis", "recurringYearly", "createdAt", "updatedAt"]
+    },
+    "LoveTouch": {
+      "title": "LoveTouch",
+      "description": "Quick romantic touch or nudge sent between partners.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "description": "Parent couple ID." },
+        "senderUid": { "type": "string", "description": "Sender UID." },
+        "senderName": { "type": "string", "description": "Sender display name." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs (size 1 or 2)." },
+        "emoji": { "type": "string", "description": "Emoji symbol." },
+        "label": { "type": "string", "description": "Short romantic message." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." }
+      },
+      "required": ["coupleId", "senderUid", "senderName", "memberUids", "emoji", "label", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account document (PII isolated to owner)."
+    },
+    "/couples/{coupleId}": {
+      "schema": { "$ref": "#/entities/CoupleSpace" },
+      "description": "Private two-person couple space."
+    },
+    "/invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/CoupleInvite" },
+      "description": "Single-use human-readable invite codes."
+    },
+    "/couples/{coupleId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/CoupleMember" },
+      "description": "Per-partner live state (profile, typing, location, activity)."
+    },
+    "/couples/{coupleId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Private couple chat timeline."
+    },
+    "/couples/{coupleId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryItem" },
+      "description": "Shared scrapbook memories."
+    },
+    "/couples/{coupleId}/dates/{dateId}": {
+      "schema": { "$ref": "#/entities/SpecialDate" },
+      "description": "Anniversaries, next meeting countdowns, and shared calendar dates."
+    },
+    "/couples/{coupleId}/touches/{touchId}": {
+      "schema": { "$ref": "#/entities/LoveTouch" },
+      "description": "Quick romantic nudges between partners."
+    }
+  }
+}

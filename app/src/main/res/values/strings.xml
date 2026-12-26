@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">JustUs</string>
+    <string name="app_tagline">One space. Two people. All your moments.</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_together">Together</string>
+    <string name="nav_memories">Memories</string>
+    <string name="nav_us">Us</string>
+    <string name="auth_hero_title">A private world for two.</string>
+    <string name="auth_hero_subtitle">Your messages, voice notes, memories, countdowns, and live Together status — protected for just the two of you.</string>
+    <string name="create_space_title">Create our private space</string>
+    <string name="join_space_title">Join our space</string>
+    <string name="invite_code_placeholder">LOVE-82K9-PQ7X</string>
+    <string name="message_placeholder">Write something sweet…</string>
+    <string name="empty_chat_title">Say hello to your person</string>
+    <string name="empty_chat_subtitle">Send a message, snap a photo, attach a file, or record a voice note.</string>
+    <string name="empty_memories_title">Start your scrapbook</string>
+    <string name="empty_memories_subtitle">Save favorite photos, love notes, and special moments together.</string>
+    <string name="empty_dates_title">No countdowns yet</string>
+    <string name="empty_dates_subtitle">Add your anniversary, next visit, or a date to look forward to.</string>
+    <string name="notification_channel_sharing">Together Sharing</string>
+</resources>
