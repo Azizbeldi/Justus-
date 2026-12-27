@@ -14,6 +14,7 @@ import com.example.data.MemorySource
 import com.example.data.MemoryType
 import com.example.data.friendlyFirestoreMessage
 import com.google.firebase.firestore.FieldValue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -74,7 +75,7 @@ class CallSessionCoordinator(
 
     val localVideoSink: VideoSink get() = webRtcManager.localVideoSink
     val remoteVideoSink: VideoSink get() = webRtcManager.remoteVideoSink
-    val eglContext get() = webRtcManager.eglBase.eglBaseContext
+    val eglContext get() = webRtcManager.eglContext
 
     private var webRtcManager: WebRtcCallManager = createWebRtcManager()
     private val audioMomentRecorder = CallAudioMomentRecorder(appContext)
@@ -158,54 +159,68 @@ class CallSessionCoordinator(
 
         val isVideo = callType == CallType.VIDEO
         scope.launch {
-            resetSessionTracking()
-            suppressRenegotiation = true
-            webRtcManager.initializePeerConnection(
-                withCameraVideo = isVideo,
-                audioConfig = buildAudioConfig(),
-                speakerOn = isVideo
-            )
-            val offerSdp = webRtcManager.createOfferSdp()
-            suppressRenegotiation = false
-            if (offerSdp.isNullOrBlank()) {
-                webRtcManager.releasePeerResources()
-                onToast("Could not initialize call audio/video.")
-                return@launch
-            }
-
-            sentOfferSeq = 1L
-            lastAppliedOfferSeq = 1L
-            lastAppliedAnswerSeq = 0L
-
-            repository.createCall(
-                couple = couple,
-                callerName = currentMyName,
-                callType = callType,
-                offerSdp = offerSdp
-            ).onSuccess { callId ->
-                activeCallId = callId
-                _state.value = CallUiState(
-                    activeCall = CallSession(
-                        id = callId,
-                        coupleId = couple.id,
-                        callerUid = currentUserId,
-                        callerName = currentMyName,
-                        memberUids = couple.memberUids,
-                        callType = callType.name,
-                        status = CallStatus.RINGING.name,
-                        offerSeq = 1L
-                    ),
-                    isOutgoing = true,
-                    connectionLabel = "Ringing ${partnerDisplayName()}…",
-                    isSpeakerOn = isVideo,
-                    isCameraEnabled = isVideo
+            try {
+                resetSessionTracking()
+                suppressRenegotiation = true
+                val initOk = webRtcManager.initializePeerConnection(
+                    withCameraVideo = isVideo,
+                    audioConfig = buildAudioConfig(),
+                    speakerOn = isVideo
                 )
-                JustUsCallService.startCallForeground(appContext, partnerDisplayName(), isVideo)
-                subscribeToCall(couple.id, callId)
-                startCallTimer()
-            }.onFailure { err ->
+                if (!initOk) {
+                    suppressRenegotiation = false
+                    webRtcManager.releasePeerResources()
+                    onToast("Could not initialize call audio/video on this device.")
+                    return@launch
+                }
+                val offerSdp = webRtcManager.createOfferSdp()
+                suppressRenegotiation = false
+                if (offerSdp.isNullOrBlank()) {
+                    webRtcManager.releasePeerResources()
+                    onToast("Could not initialize call audio/video.")
+                    return@launch
+                }
+
+                sentOfferSeq = 1L
+                lastAppliedOfferSeq = 1L
+                lastAppliedAnswerSeq = 0L
+
+                repository.createCall(
+                    couple = couple,
+                    callerName = currentMyName,
+                    callType = callType,
+                    offerSdp = offerSdp
+                ).onSuccess { callId ->
+                    activeCallId = callId
+                    _state.value = CallUiState(
+                        activeCall = CallSession(
+                            id = callId,
+                            coupleId = couple.id,
+                            callerUid = currentUserId,
+                            callerName = currentMyName,
+                            memberUids = couple.memberUids,
+                            callType = callType.name,
+                            status = CallStatus.RINGING.name,
+                            offerSeq = 1L
+                        ),
+                        isOutgoing = true,
+                        connectionLabel = "Ringing ${partnerDisplayName()}…",
+                        isSpeakerOn = isVideo,
+                        isCameraEnabled = isVideo
+                    )
+                    JustUsCallService.startCallForeground(appContext, partnerDisplayName(), isVideo)
+                    subscribeToCall(couple.id, callId)
+                    startCallTimer()
+                }.onFailure { err ->
+                    webRtcManager.releasePeerResources()
+                    onToast(friendlyFirestoreMessage(err))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                suppressRenegotiation = false
                 webRtcManager.releasePeerResources()
-                onToast(friendlyFirestoreMessage(err))
+                onToast(e.localizedMessage ?: "Call could not be started.")
             }
         }
     }
@@ -219,57 +234,71 @@ class CallSessionCoordinator(
         }
 
         scope.launch {
-            resetSessionTracking()
-            activeCallId = call.id
-            suppressRenegotiation = true
-            webRtcManager.initializePeerConnection(
-                withCameraVideo = withVideo,
-                audioConfig = buildAudioConfig(),
-                speakerOn = withVideo
-            )
-            val remoteOk = webRtcManager.setRemoteDescription(SessionDescription.Type.OFFER, offerSdp)
-            if (!remoteOk) {
+            try {
+                resetSessionTracking()
+                activeCallId = call.id
+                suppressRenegotiation = true
+                val initOk = webRtcManager.initializePeerConnection(
+                    withCameraVideo = withVideo,
+                    audioConfig = buildAudioConfig(),
+                    speakerOn = withVideo
+                )
+                if (!initOk) {
+                    suppressRenegotiation = false
+                    cleanupAfterCallEnd(endedCall = null)
+                    onToast("Could not initialize call audio/video on this device.")
+                    return@launch
+                }
+                val remoteOk = webRtcManager.setRemoteDescription(SessionDescription.Type.OFFER, offerSdp)
+                if (!remoteOk) {
+                    suppressRenegotiation = false
+                    cleanupAfterCallEnd(endedCall = null)
+                    onToast("Could not connect call.")
+                    return@launch
+                }
+                lastAppliedOfferSeq = call.offerSeq
+                val answerSdp = webRtcManager.createAnswerSdp()
+                suppressRenegotiation = false
+                if (answerSdp.isNullOrBlank()) {
+                    cleanupAfterCallEnd(endedCall = null)
+                    onToast("Could not prepare call answer.")
+                    return@launch
+                }
+
+                _state.value = CallUiState(
+                    activeCall = call.copy(status = CallStatus.ACTIVE.name),
+                    isOutgoing = false,
+                    connectionLabel = "Connecting…",
+                    isSpeakerOn = withVideo,
+                    isCameraEnabled = withVideo
+                )
+
+                repository.answerCall(
+                    coupleId = couple.id,
+                    callId = call.id,
+                    answerSdp = answerSdp,
+                    answerSeq = call.offerSeq
+                ).onSuccess {
+                    if (!withVideo) {
+                        repository.updateCallControls(
+                            couple.id,
+                            call.id,
+                            mapOf("cameraMutedUids" to FieldValue.arrayUnion(currentUserId))
+                        )
+                    }
+                    JustUsCallService.startCallForeground(appContext, partnerDisplayName(), withVideo)
+                    subscribeToCall(couple.id, call.id)
+                    startCallTimer()
+                }.onFailure { err ->
+                    cleanupAfterCallEnd(endedCall = null)
+                    onToast(friendlyFirestoreMessage(err))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 suppressRenegotiation = false
                 cleanupAfterCallEnd(endedCall = null)
-                onToast("Could not connect call.")
-                return@launch
-            }
-            lastAppliedOfferSeq = call.offerSeq
-            val answerSdp = webRtcManager.createAnswerSdp()
-            suppressRenegotiation = false
-            if (answerSdp.isNullOrBlank()) {
-                cleanupAfterCallEnd(endedCall = null)
-                onToast("Could not prepare call answer.")
-                return@launch
-            }
-
-            _state.value = CallUiState(
-                activeCall = call.copy(status = CallStatus.ACTIVE.name),
-                isOutgoing = false,
-                connectionLabel = "Connecting…",
-                isSpeakerOn = withVideo,
-                isCameraEnabled = withVideo
-            )
-
-            repository.answerCall(
-                coupleId = couple.id,
-                callId = call.id,
-                answerSdp = answerSdp,
-                answerSeq = call.offerSeq
-            ).onSuccess {
-                if (!withVideo) {
-                    repository.updateCallControls(
-                        couple.id,
-                        call.id,
-                        mapOf("cameraMutedUids" to FieldValue.arrayUnion(currentUserId))
-                    )
-                }
-                JustUsCallService.startCallForeground(appContext, partnerDisplayName(), withVideo)
-                subscribeToCall(couple.id, call.id)
-                startCallTimer()
-            }.onFailure { err ->
-                cleanupAfterCallEnd(endedCall = null)
-                onToast(friendlyFirestoreMessage(err))
+                onToast(e.localizedMessage ?: "Could not accept call.")
             }
         }
     }
@@ -846,7 +875,7 @@ class CallSessionCoordinator(
                 repository.addIceCandidate(couple, callId, sdpMid, sdpMLineIndex, sdp)
             }
         },
-        onRenegotiationNeeded = {
+        onRenegotiationNeededCallback = {
             if (!suppressRenegotiation && !isNegotiating && _state.value.isConnected) {
                 val call = _state.value.activeCall ?: return@WebRtcCallManager
                 val couple = currentCouple ?: return@WebRtcCallManager

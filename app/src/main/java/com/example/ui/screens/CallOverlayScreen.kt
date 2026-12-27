@@ -113,7 +113,7 @@ fun CallExperienceLayer(
     callState: CallUiState,
     partner: CoupleMember?,
     partnerDisplayName: String,
-    eglContext: EglBase.Context,
+    eglContext: EglBase.Context?,
     localVideoSink: VideoSink,
     remoteVideoSink: VideoSink,
     onAcceptCall: (CallSession, Boolean) -> Unit,
@@ -490,7 +490,7 @@ private fun ActiveCallFullScreen(
     callState: CallUiState,
     partnerName: String,
     partnerAvatar: String?,
-    eglContext: EglBase.Context,
+    eglContext: EglBase.Context?,
     localVideoSink: VideoSink,
     remoteVideoSink: VideoSink,
     onMinimize: () -> Unit,
@@ -537,7 +537,7 @@ private fun ActiveCallFullScreen(
             .testTag("active_call_screen")
     ) {
         // Remote Video Surface
-        if (callState.hasRemoteVideo && !callState.partnerCameraMuted) {
+        if (callState.hasRemoteVideo && !callState.partnerCameraMuted && eglContext != null) {
             WebRtcSurfaceView(
                 eglContext = eglContext,
                 sinkToBind = remoteVideoSink,
@@ -590,7 +590,7 @@ private fun ActiveCallFullScreen(
         }
 
         // Local Camera / Screen Share PiP Preview
-        if (callState.isCameraEnabled || callState.isScreenSharing) {
+        if ((callState.isCameraEnabled || callState.isScreenSharing) && eglContext != null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -994,11 +994,15 @@ private fun WebRtcSurfaceView(
     modifier: Modifier = Modifier
 ) {
     val rendererHolder = remember { arrayOfNulls<SurfaceViewRenderer>(1) }
+    val initState = remember { booleanArrayOf(false) }
 
     DisposableEffect(sinkToBind) {
         onDispose {
             (sinkToBind as? SnapshotProxySink)?.clearDelegateIfMatches(rendererHolder[0])
-            runCatching { rendererHolder[0]?.release() }
+            if (initState[0]) {
+                runCatching { rendererHolder[0]?.release() }
+                initState[0] = false
+            }
             rendererHolder[0] = null
         }
     }
@@ -1007,18 +1011,25 @@ private fun WebRtcSurfaceView(
         modifier = modifier,
         factory = { ctx ->
             SurfaceViewRenderer(ctx).apply {
-                init(eglContext, null)
-                setScalingType(scalingType)
-                setEnableHardwareScaler(true)
-                setMirror(mirror)
-                if (isOverlay) setZOrderMediaOverlay(true)
-                rendererHolder[0] = this
-                (sinkToBind as? SnapshotProxySink)?.setDelegate(this)
+                runCatching {
+                    init(eglContext, null)
+                    initState[0] = true
+                    setScalingType(scalingType)
+                    setEnableHardwareScaler(true)
+                    setMirror(mirror)
+                    if (isOverlay) setZOrderMediaOverlay(true)
+                    rendererHolder[0] = this
+                    (sinkToBind as? SnapshotProxySink)?.setDelegate(this)
+                }
             }
         },
         update = { view ->
-            view.setMirror(mirror)
-            (sinkToBind as? SnapshotProxySink)?.setDelegate(view)
+            if (initState[0]) {
+                runCatching {
+                    view.setMirror(mirror)
+                    (sinkToBind as? SnapshotProxySink)?.setDelegate(view)
+                }
+            }
         }
     )
 }

@@ -46,7 +46,7 @@ class JustUsCallService : Service() {
                 putExtra(EXTRA_PARTNER_NAME, partnerName)
                 putExtra(EXTRA_IS_VIDEO, isVideo)
             }
-            ContextCompat.startForegroundService(context, intent)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
         }
 
         fun prepareProjectionForeground(context: Context, partnerName: String, isVideo: Boolean): CompletableDeferred<Boolean> {
@@ -57,7 +57,8 @@ class JustUsCallService : Service() {
                 putExtra(EXTRA_PARTNER_NAME, partnerName)
                 putExtra(EXTRA_IS_VIDEO, isVideo)
             }
-            ContextCompat.startForegroundService(context, intent)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure { deferred.complete(false) }
             return deferred
         }
 
@@ -67,11 +68,11 @@ class JustUsCallService : Service() {
                 putExtra(EXTRA_PARTNER_NAME, partnerName)
                 putExtra(EXTRA_IS_VIDEO, isVideo)
             }
-            ContextCompat.startForegroundService(context, intent)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
         }
 
         fun stopCallService(context: Context) {
-            context.stopService(Intent(context, JustUsCallService::class.java))
+            runCatching { context.stopService(Intent(context, JustUsCallService::class.java)) }
         }
     }
 
@@ -112,12 +113,14 @@ class JustUsCallService : Service() {
         val typeMask = computeForegroundServiceType(isVideo, includeProjection)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && typeMask == 0) {
             projectionReadyDeferred?.complete(false)
+            stopSelf()
             return
         }
         runCatching {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, typeMask)
         }.onFailure {
             projectionReadyDeferred?.complete(false)
+            stopSelf()
         }
     }
 

@@ -276,8 +276,12 @@ private fun JustUsAuthenticatedShell(
     }
 
     fun requestScreenShare() {
-        val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        screenShareLauncher.launch(mpm.createScreenCaptureIntent())
+        runCatching {
+            val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            screenShareLauncher.launch(mpm.createScreenCaptureIntent())
+        }.onFailure {
+            viewModel.showToast("Screen sharing is not available on this device.")
+        }
     }
 
     // Refresh auto-detected foreground app when user returns to JustUs
@@ -528,7 +532,11 @@ private fun JustUsAuthenticatedShell(
             callState = callState,
             partner = partner,
             partnerDisplayName = partnerDisplayName,
-            eglContext = viewModel.callCoordinator.eglContext,
+            eglContext = if (callState.activeCall != null && !callState.isMinimized) {
+                viewModel.callCoordinator.eglContext
+            } else {
+                null
+            },
             localVideoSink = viewModel.callCoordinator.localVideoSink,
             remoteVideoSink = viewModel.callCoordinator.remoteVideoSink,
             onAcceptCall = viewModel::acceptCall,

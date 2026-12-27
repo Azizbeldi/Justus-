@@ -48,9 +48,8 @@ import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 class SnapshotProxySink : VideoSink {
     @Volatile
@@ -156,13 +155,19 @@ data class CallAudioConfig(
 class WebRtcCallManager(
     context: Context,
     private val onLocalIceCandidate: (sdpMid: String, sdpMLineIndex: Int, sdp: String) -> Unit,
-    private val onRenegotiationNeeded: () -> Unit,
+    private val onRenegotiationNeededCallback: () -> Unit,
     private val onConnectionStateChanged: (PeerConnection.PeerConnectionState) -> Unit,
     private val onRemoteVideoAvailable: (Boolean) -> Unit,
     private val onScreenShareEndedBySystem: () -> Unit
 ) {
     private val appContext = context.applicationContext
-    val eglBase: EglBase = EglBase.create()
+
+    @Volatile
+    private var eglBaseInstance: EglBase? = null
+    private val eglLock = Any()
+
+    val eglContext: EglBase.Context?
+        get() = getOrCreateEglBase()?.eglBaseContext
 
     val localVideoSink = SnapshotProxySink()
     val remoteVideoSink = SnapshotProxySink()
@@ -204,17 +209,29 @@ class WebRtcCallManager(
     private var audioMomentSampleListener: ((ByteArray, Int, Int) -> Unit)? = null
 
     companion object {
-        private val factoryInitialized = AtomicBoolean(false)
+        @Volatile
+        private var factoryInitialized = false
+        private val factoryLock = Any()
 
-        private fun ensureFactoryInitialized(context: Context) {
-            if (factoryInitialized.compareAndSet(false, true)) {
+        private fun ensureFactoryInitialized(context: Context): Boolean = synchronized(factoryLock) {
+            if (factoryInitialized) return true
+            return runCatching {
                 PeerConnectionFactory.initialize(
                     PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
                         .setEnableInternalTracer(false)
                         .createInitializationOptions()
                 )
-            }
+                factoryInitialized = true
+                true
+            }.getOrDefault(false)
         }
+    }
+
+    private fun getOrCreateEglBase(): EglBase? = synchronized(eglLock) {
+        if (eglBaseInstance == null) {
+            eglBaseInstance = runCatching { EglBase.create() }.getOrNull()
+        }
+        eglBaseInstance
     }
 
     fun setAudioMomentSampleListener(listener: ((ByteArray, Int, Int) -> Unit)?) {
@@ -225,31 +242,48 @@ class WebRtcCallManager(
         withCameraVideo: Boolean,
         audioConfig: CallAudioConfig,
         speakerOn: Boolean
-    ) {
+    ): Boolean {
         releasePeerResources()
-        ensureFactoryInitialized(appContext)
+        if (!ensureFactoryInitialized(appContext)) return false
 
-        val adm = JavaAudioDeviceModule.builder(appContext)
-            .setUseHardwareAcousticEchoCanceler(true)
-            .setUseHardwareNoiseSuppressor(true)
-            .setSamplesReadyCallback { audioSamples ->
-                audioMomentSampleListener?.invoke(
-                    audioSamples.data,
-                    audioSamples.sampleRate,
-                    audioSamples.channelCount
-                )
-            }
-            .createAudioDeviceModule()
+        val createdEgl = getOrCreateEglBase()
+
+        val adm = runCatching {
+            JavaAudioDeviceModule.builder(appContext)
+                .setUseHardwareAcousticEchoCanceler(true)
+                .setUseHardwareNoiseSuppressor(true)
+                .setSamplesReadyCallback { audioSamples ->
+                    runCatching {
+                        audioMomentSampleListener?.invoke(
+                            audioSamples.data,
+                            audioSamples.sampleRate,
+                            audioSamples.channelCount
+                        )
+                    }
+                }
+                .createAudioDeviceModule()
+        }.getOrNull() ?: return false
         audioDeviceModule = adm
 
-        val encoderFactory = DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true)
-        val decoderFactory = DefaultVideoDecoderFactory(eglBase.eglBaseContext)
+        val encoderFactory = createdEgl?.eglBaseContext?.let {
+            runCatching { DefaultVideoEncoderFactory(it, true, true) }.getOrNull()
+        }
+        val decoderFactory = createdEgl?.eglBaseContext?.let {
+            runCatching { DefaultVideoDecoderFactory(it) }.getOrNull()
+        }
 
-        val pcf = PeerConnectionFactory.builder()
-            .setAudioDeviceModule(adm)
-            .setVideoEncoderFactory(encoderFactory)
-            .setVideoDecoderFactory(decoderFactory)
-            .createPeerConnectionFactory()
+        val pcf = runCatching {
+            PeerConnectionFactory.builder()
+                .setAudioDeviceModule(adm)
+                .apply {
+                    if (encoderFactory != null) setVideoEncoderFactory(encoderFactory)
+                    if (decoderFactory != null) setVideoDecoderFactory(decoderFactory)
+                }
+                .createPeerConnectionFactory()
+        }.getOrNull() ?: run {
+            releasePeerResources()
+            return false
+        }
         factory = pcf
 
         val iceServers = mutableListOf(
@@ -259,10 +293,12 @@ class WebRtcCallManager(
             PeerConnection.IceServer.builder("stun:stun3.l.google.com:19302").createIceServer()
         )
         if (audioConfig.turnUrl.isNotBlank()) {
-            val builder = PeerConnection.IceServer.builder(audioConfig.turnUrl.trim())
-            if (audioConfig.turnUsername.isNotBlank()) builder.setUsername(audioConfig.turnUsername.trim())
-            if (audioConfig.turnCredential.isNotBlank()) builder.setPassword(audioConfig.turnCredential.trim())
-            iceServers.add(builder.createIceServer())
+            runCatching {
+                val builder = PeerConnection.IceServer.builder(audioConfig.turnUrl.trim())
+                if (audioConfig.turnUsername.isNotBlank()) builder.setUsername(audioConfig.turnUsername.trim())
+                if (audioConfig.turnCredential.isNotBlank()) builder.setPassword(audioConfig.turnCredential.trim())
+                iceServers.add(builder.createIceServer())
+            }
         }
 
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
@@ -298,7 +334,7 @@ class WebRtcCallManager(
             override fun onRemoveStream(stream: MediaStream?) = Unit
             override fun onDataChannel(dataChannel: DataChannel?) = Unit
             override fun onRenegotiationNeeded() {
-                onRenegotiationNeeded()
+                onRenegotiationNeededCallback()
             }
 
             override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
@@ -322,25 +358,38 @@ class WebRtcCallManager(
                 }
             }
         })
+        if (pc == null) {
+            releasePeerResources()
+            return false
+        }
         peerConnection = pc
 
         configureAudioRouting(speakerOn)
 
-        val audioConstraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+        val audioOk = runCatching {
+            val audioConstraints = MediaConstraints().apply {
+                mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+            }
+            val aSource = pcf.createAudioSource(audioConstraints)
+            audioSource = aSource
+            val aTrack = pcf.createAudioTrack("JUSTUS_AUDIO_0", aSource)
+            aTrack.setEnabled(true)
+            localAudioTrack = aTrack
+            pc.addTrack(aTrack, listOf("justus_stream"))
+            true
+        }.getOrDefault(false)
+
+        if (!audioOk) {
+            releasePeerResources()
+            return false
         }
-        val aSource = pcf.createAudioSource(audioConstraints)
-        audioSource = aSource
-        val aTrack = pcf.createAudioTrack("JUSTUS_AUDIO_0", aSource)
-        aTrack.setEnabled(true)
-        localAudioTrack = aTrack
-        pc?.addTrack(aTrack, listOf("justus_stream"))
 
         if (withCameraVideo) {
-            startCameraTrackInternal()
+            runCatching { startCameraTrackInternal() }
         }
+        return true
     }
 
     private fun attachRemoteVideoTrack(track: VideoTrack) {
@@ -370,11 +419,30 @@ class WebRtcCallManager(
             runCatching { cameraCapturer?.startCapture(720, 1280, 24) }
             return true
         }
-        val capturer = createCameraCapturer() ?: return false
-        val texHelper = SurfaceTextureHelper.create("CameraCaptureThread", eglBase.eglBaseContext)
-        val vSource = pcf.createVideoSource(capturer.isScreencast)
-        capturer.initialize(texHelper, appContext, vSource.capturerObserver)
-        runCatching { capturer.startCapture(720, 1280, 24) }.onFailure { return false }
+        val eglCtx = getOrCreateEglBase()?.eglBaseContext ?: return false
+        val capturer = runCatching { createCameraCapturer() }.getOrNull() ?: return false
+        val texHelper = runCatching {
+            SurfaceTextureHelper.create("CameraCaptureThread", eglCtx)
+        }.getOrNull() ?: run {
+            runCatching { capturer.dispose() }
+            return false
+        }
+        val vSource = runCatching { pcf.createVideoSource(capturer.isScreencast) }.getOrNull() ?: run {
+            runCatching { capturer.dispose() }
+            runCatching { texHelper.dispose() }
+            return false
+        }
+        val started = runCatching {
+            capturer.initialize(texHelper, appContext, vSource.capturerObserver)
+            capturer.startCapture(720, 1280, 24)
+            true
+        }.getOrDefault(false)
+        if (!started) {
+            runCatching { capturer.dispose() }
+            runCatching { texHelper.dispose() }
+            runCatching { vSource.dispose() }
+            return false
+        }
 
         val vTrack = pcf.createVideoTrack("JUSTUS_VIDEO_CAM", vSource)
         vTrack.setEnabled(true)
@@ -454,22 +522,38 @@ class WebRtcCallManager(
         stopScreenShareInternal()
         runCatching { cameraCapturer?.stopCapture() }
 
+        val eglCtx = getOrCreateEglBase()?.eglBaseContext ?: return false
         val (width, height) = resolveScreenCaptureSize()
-        val capturer = ScreenCapturerAndroid(
-            mediaProjectionData,
-            object : MediaProjection.Callback() {
-                override fun onStop() {
-                    if (_isScreenSharing.value) {
-                        stopScreenShareInternal()
-                        onScreenShareEndedBySystem()
+        val capturer = runCatching {
+            ScreenCapturerAndroid(
+                mediaProjectionData,
+                object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        if (_isScreenSharing.value) {
+                            stopScreenShareInternal()
+                            onScreenShareEndedBySystem()
+                        }
                     }
                 }
-            }
-        )
-        val texHelper = SurfaceTextureHelper.create("ScreenCaptureThread", eglBase.eglBaseContext)
-        val vSource = pcf.createVideoSource(true)
-        capturer.initialize(texHelper, appContext, vSource.capturerObserver)
-        runCatching { capturer.startCapture(width, height, 15) }.onFailure {
+            )
+        }.getOrNull() ?: return false
+        val texHelper = runCatching {
+            SurfaceTextureHelper.create("ScreenCaptureThread", eglCtx)
+        }.getOrNull() ?: run {
+            runCatching { capturer.dispose() }
+            return false
+        }
+        val vSource = runCatching { pcf.createVideoSource(true) }.getOrNull() ?: run {
+            runCatching { capturer.dispose() }
+            runCatching { texHelper.dispose() }
+            return false
+        }
+        val started = runCatching {
+            capturer.initialize(texHelper, appContext, vSource.capturerObserver)
+            capturer.startCapture(width, height, 15)
+            true
+        }.getOrDefault(false)
+        if (!started) {
             runCatching { capturer.dispose() }
             runCatching { texHelper.dispose() }
             runCatching { vSource.dispose() }
@@ -545,17 +629,25 @@ class WebRtcCallManager(
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
         }
-        val sdp = suspendCoroutine<SessionDescription?> { cont ->
+        val sdp = suspendCancellableCoroutine<SessionDescription?> { cont ->
             pc.createOffer(object : SdpObserverAdapter() {
-                override fun onCreateSuccess(desc: SessionDescription?) = cont.resume(desc)
-                override fun onCreateFailure(err: String?) = cont.resume(null)
+                override fun onCreateSuccess(desc: SessionDescription?) {
+                    if (cont.isActive) cont.resume(desc)
+                }
+                override fun onCreateFailure(err: String?) {
+                    if (cont.isActive) cont.resume(null)
+                }
             }, constraints)
         } ?: return null
 
-        val ok = suspendCoroutine<Boolean> { cont ->
+        val ok = suspendCancellableCoroutine<Boolean> { cont ->
             pc.setLocalDescription(object : SdpObserverAdapter() {
-                override fun onSetSuccess() = cont.resume(true)
-                override fun onSetFailure(err: String?) = cont.resume(false)
+                override fun onSetSuccess() {
+                    if (cont.isActive) cont.resume(true)
+                }
+                override fun onSetFailure(err: String?) {
+                    if (cont.isActive) cont.resume(false)
+                }
             }, sdp)
         }
         return if (ok) sdp.description else null
@@ -567,17 +659,25 @@ class WebRtcCallManager(
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
         }
-        val sdp = suspendCoroutine<SessionDescription?> { cont ->
+        val sdp = suspendCancellableCoroutine<SessionDescription?> { cont ->
             pc.createAnswer(object : SdpObserverAdapter() {
-                override fun onCreateSuccess(desc: SessionDescription?) = cont.resume(desc)
-                override fun onCreateFailure(err: String?) = cont.resume(null)
+                override fun onCreateSuccess(desc: SessionDescription?) {
+                    if (cont.isActive) cont.resume(desc)
+                }
+                override fun onCreateFailure(err: String?) {
+                    if (cont.isActive) cont.resume(null)
+                }
             }, constraints)
         } ?: return null
 
-        val ok = suspendCoroutine<Boolean> { cont ->
+        val ok = suspendCancellableCoroutine<Boolean> { cont ->
             pc.setLocalDescription(object : SdpObserverAdapter() {
-                override fun onSetSuccess() = cont.resume(true)
-                override fun onSetFailure(err: String?) = cont.resume(false)
+                override fun onSetSuccess() {
+                    if (cont.isActive) cont.resume(true)
+                }
+                override fun onSetFailure(err: String?) {
+                    if (cont.isActive) cont.resume(false)
+                }
             }, sdp)
         }
         return if (ok) sdp.description else null
@@ -586,10 +686,14 @@ class WebRtcCallManager(
     suspend fun setRemoteDescription(type: SessionDescription.Type, sdpDescription: String): Boolean {
         val pc = peerConnection ?: return false
         val desc = SessionDescription(type, sdpDescription)
-        val ok = suspendCoroutine<Boolean> { cont ->
+        val ok = suspendCancellableCoroutine<Boolean> { cont ->
             pc.setRemoteDescription(object : SdpObserverAdapter() {
-                override fun onSetSuccess() = cont.resume(true)
-                override fun onSetFailure(err: String?) = cont.resume(false)
+                override fun onSetSuccess() {
+                    if (cont.isActive) cont.resume(true)
+                }
+                override fun onSetFailure(err: String?) {
+                    if (cont.isActive) cont.resume(false)
+                }
             }, desc)
         }
         if (ok) {
@@ -599,7 +703,7 @@ class WebRtcCallManager(
                 pendingRemoteIce.clear()
                 copy
             }
-            queued.forEach { pc.addIceCandidate(it) }
+            queued.forEach { runCatching { pc.addIceCandidate(it) } }
         }
         return ok
     }
@@ -692,7 +796,10 @@ class WebRtcCallManager(
 
     fun disposeAll() {
         releasePeerResources()
-        runCatching { eglBase.release() }
+        synchronized(eglLock) {
+            runCatching { eglBaseInstance?.release() }
+            eglBaseInstance = null
+        }
     }
 
     private open class SdpObserverAdapter : SdpObserver {
