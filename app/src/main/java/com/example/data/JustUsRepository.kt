@@ -1201,12 +1201,185 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    // --- Live Music (Now Playing) ---
+
+    suspend fun updateNowPlaying(
+        coupleId: String,
+        title: String,
+        artist: String,
+        appName: String
+    ): Result<Unit> {
+        var path = "couples/$coupleId/members"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("couples").document(coupleId).collection("members").document(uid)
+            path = ref.path
+            val cleanTitle = title.trim().take(100)
+            val updates = if (cleanTitle.isEmpty()) {
+                mapOf(
+                    "nowPlayingTitle" to FieldValue.delete(),
+                    "nowPlayingArtist" to FieldValue.delete(),
+                    "nowPlayingApp" to FieldValue.delete(),
+                    "nowPlayingUpdatedAt" to FieldValue.delete(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            } else {
+                val map = mutableMapOf<String, Any>(
+                    "nowPlayingTitle" to cleanTitle,
+                    "nowPlayingUpdatedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                val cleanArtist = artist.trim().take(100)
+                if (cleanArtist.isNotEmpty()) map["nowPlayingArtist"] = cleanArtist
+                else map["nowPlayingArtist"] = FieldValue.delete()
+                val cleanApp = appName.trim().take(60)
+                if (cleanApp.isNotEmpty()) map["nowPlayingApp"] = cleanApp
+                else map["nowPlayingApp"] = FieldValue.delete()
+                map
+            }
+            ref.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Shared Lock-Screen / Home-Screen Doodles ---
+
+    fun observeLatestDoodle(coupleId: String, userId: String): Flow<SharedDoodle?> = flow {
+        val path = "couples/$coupleId/doodles"
+        emitAll(
+            db.collection("couples").document(coupleId).collection("doodles")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(SharedDoodle::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .maxByOrNull { it.updatedAt?.toDate()?.time ?: 0L }
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveSharedDoodle(
+        couple: CoupleSpace,
+        authorName: String,
+        imageBase64: String?,
+        noteText: String,
+        bgHex: String
+    ): Result<Unit> {
+        var path = "couples/${couple.id}/doodles/latest"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("couples").document(couple.id)
+                .collection("doodles").document("latest")
+            path = ref.path
+            val cleanName = authorName.trim().take(60).ifBlank { "My Love" }
+            val cleanNote = noteText.trim().take(140)
+            val cleanBg = bgHex.trim().take(12).ifBlank { "#231521" }
+            val cleanImg = imageBase64?.takeIf { it.isNotBlank() && it.length <= 600_000 }
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                val updates = mutableMapOf<String, Any>(
+                    "authorUid" to uid,
+                    "authorName" to cleanName,
+                    "memberUids" to couple.memberUids,
+                    "bgHex" to cleanBg,
+                    "imageBase64" to (cleanImg ?: FieldValue.delete()),
+                    "noteText" to (if (cleanNote.isNotEmpty()) cleanNote else FieldValue.delete()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                ref.update(updates).await()
+            } else {
+                val payload = mutableMapOf<String, Any>(
+                    "coupleId" to couple.id,
+                    "authorUid" to uid,
+                    "authorName" to cleanName,
+                    "memberUids" to couple.memberUids,
+                    "bgHex" to cleanBg,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (cleanImg != null) payload["imageBase64"] = cleanImg
+                if (cleanNote.isNotEmpty()) payload["noteText"] = cleanNote
+                ref.set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Real-Time Couple Mini-Games ---
+
+    fun observeGames(coupleId: String, userId: String): Flow<List<CoupleGameSession>> = flow {
+        val path = "couples/$coupleId/games"
+        emitAll(
+            db.collection("couples").document(coupleId).collection("games")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(CoupleGameSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveGameState(
+        couple: CoupleSpace,
+        gameId: String,
+        fullPayload: Map<String, Any>,
+        updateMap: Map<String, Any>
+    ): Result<Unit> {
+        var path = "couples/${couple.id}/games/$gameId"
+        return try {
+            requireUserId()
+            val ref = db.collection("couples").document(couple.id)
+                .collection("games").document(gameId)
+            path = ref.path
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                val payload = updateMap.toMutableMap().apply {
+                    this["memberUids"] = couple.memberUids
+                    this["updatedAt"] = FieldValue.serverTimestamp()
+                }
+                ref.update(payload).await()
+            } else {
+                val payload = fullPayload.toMutableMap().apply {
+                    this["coupleId"] = couple.id
+                    this["memberUids"] = couple.memberUids
+                    this["createdAt"] = FieldValue.serverTimestamp()
+                    this["updatedAt"] = FieldValue.serverTimestamp()
+                }
+                ref.set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     // --- Privacy teardown on sign out (PDF page 67 fix!) ---
 
     suspend fun clearAllSharingOnSignOut(coupleId: String?) {
         if (coupleId.isNullOrBlank()) return
         runCatching { clearLiveLocation(coupleId) }
         runCatching { updateActivityStatus(coupleId, "", "", ActivityMode.OFF) }
+        runCatching { updateNowPlaying(coupleId, "", "", "") }
         runCatching { setTyping(coupleId, false) }
     }
 

@@ -1,14 +1,8 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.content.Context
 import android.content.pm.PackageManager
-import android.media.Ringtone
-import android.media.RingtoneManager
 import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -94,13 +88,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.example.audio.JustUsSoundManager
 import com.example.call.CallUiState
+import com.example.call.SnapshotProxySink
 import com.example.data.CallSession
 import com.example.data.CallType
 import com.example.data.CoupleFunData
 import com.example.data.CoupleMember
 import com.example.data.MediaUtils
-import com.example.call.SnapshotProxySink
+import com.example.data.RingtoneStyle
 import com.example.ui.components.PartnerAvatar
 import org.webrtc.EglBase
 import org.webrtc.RendererCommon
@@ -129,7 +125,9 @@ fun CallExperienceLayer(
     onToggleRecordingConsent: () -> Unit,
     onSendReaction: (String) -> Unit,
     onSetMinimized: (Boolean) -> Unit,
-    onShowToast: (String) -> Unit
+    onShowToast: (String) -> Unit,
+    ringtoneStyle: RingtoneStyle = RingtoneStyle.STARLIGHT,
+    vibrationEnabled: Boolean = true
 ) {
     val incoming = callState.incomingCall
     val active = callState.activeCall
@@ -139,6 +137,8 @@ fun CallExperienceLayer(
             call = incoming,
             partnerName = partnerDisplayName,
             partnerAvatar = partner?.avatarBase64,
+            ringtoneStyle = ringtoneStyle,
+            vibrationEnabled = vibrationEnabled,
             onAccept = { withVideo -> onAcceptCall(incoming, withVideo) },
             onDecline = { onDeclineCall(incoming) },
             onShowToast = onShowToast
@@ -264,6 +264,8 @@ private fun IncomingCallOverlay(
     call: CallSession,
     partnerName: String,
     partnerAvatar: String?,
+    ringtoneStyle: RingtoneStyle,
+    vibrationEnabled: Boolean,
     onAccept: (withVideo: Boolean) -> Unit,
     onDecline: () -> Unit,
     onShowToast: (String) -> Unit
@@ -312,33 +314,10 @@ private fun IncomingCallOverlay(
         }
     }
 
-    DisposableEffect(call.id) {
-        val ringtone: Ringtone? = runCatching {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            RingtoneManager.getRingtone(context, uri)?.also { it.play() }
-        }.getOrNull()
-
-        val vibrator: Vibrator? = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            }
-        }.getOrNull()
-
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 500, 900), 0))
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator?.vibrate(longArrayOf(0, 500, 900), 0)
-            }
-        }
-
+    DisposableEffect(call.id, ringtoneStyle, vibrationEnabled) {
+        JustUsSoundManager.startIncomingRingtone(context, ringtoneStyle, vibrationEnabled)
         onDispose {
-            runCatching { ringtone?.stop() }
-            runCatching { vibrator?.cancel() }
+            JustUsSoundManager.stopPlayback(context)
         }
     }
 

@@ -10,10 +10,14 @@ import com.example.data.ActivityMode
 import com.example.data.CallSession
 import com.example.data.CallType
 import com.example.data.ChatMessage
+import com.example.data.CoupleFunData
+import com.example.data.CoupleGameSession
 import com.example.data.CoupleMember
 import com.example.data.CoupleSpace
 import com.example.data.DailyPromptAnswer
 import com.example.data.DateType
+import com.example.data.GameStatus
+import com.example.data.GameType
 import com.example.data.JustUsRepository
 import com.example.data.LocalPrefs
 import com.example.data.LoveTouch
@@ -21,10 +25,14 @@ import com.example.data.MemoryItem
 import com.example.data.MemorySource
 import com.example.data.MemoryType
 import com.example.data.MessageType
+import com.example.data.SharedDoodle
 import com.example.data.SpecialDate
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.friendlyFirestoreMessage
+import com.example.notifications.JustUsNotificationManager
+import com.example.widget.JustUsDoodleWidgetProvider
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -45,7 +53,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class JustUsViewModel(
-    appContext: Context,
+    private val appContext: Context,
     private val repository: JustUsRepository,
     val currentUserId: String
 ) : ViewModel() {
@@ -55,6 +63,23 @@ class JustUsViewModel(
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private var activeLocalPrefs: LocalPrefs = LocalPrefs()
+    private var isChatVisible: Boolean = false
+    private var activePartnerName: String = "Partner"
+
+    // Baselines so initial snapshot loads never spam old notifications
+    private var messagesBaselineReady = false
+    private val knownMessageIds = mutableSetOf<String>()
+    private var touchesBaselineReady = false
+    private val knownTouchIds = mutableSetOf<String>()
+    private var doodleBaselineReady = false
+    private var lastDoodleTimestampMs = 0L
+    private var gamesBaselineReady = false
+    private val lastGameUpdateMs = mutableMapOf<String, Long>()
+    private var lastRingingCallId: String? = null
+    private var lastSyncedMusicKey: String? = null
+    private var lastSyncedActivityKey: String? = null
 
     val callCoordinator = CallSessionCoordinator(
         context = appContext,
@@ -130,6 +155,20 @@ class JustUsViewModel(
             else repository.observePromptAnswers(couple.id, currentUserId)
         }.toUiStateFlow("Failed to load daily prompts")
 
+    val latestDoodle: StateFlow<UiState<SharedDoodle?>> =
+        coupleSpace.flatMapLatest { state ->
+            val couple = (state as? UiState.Success)?.data
+            if (couple == null) flowOf(null)
+            else repository.observeLatestDoodle(couple.id, currentUserId)
+        }.toUiStateFlow("Failed to load shared doodle")
+
+    val games: StateFlow<UiState<List<CoupleGameSession>>> =
+        coupleSpace.flatMapLatest { state ->
+            val couple = (state as? UiState.Success)?.data
+            if (couple == null) flowOf(emptyList())
+            else repository.observeGames(couple.id, currentUserId)
+        }.toUiStateFlow("Failed to load couple games")
+
     private val activeCallsFlow: Flow<List<CallSession>> =
         coupleSpace.flatMapLatest { state ->
             val couple = (state as? UiState.Success)?.data
@@ -143,17 +182,158 @@ class JustUsViewModel(
                 .catch { /* Handled via UiState flows */ }
                 .collect { calls ->
                     callCoordinator.onActiveCallsSnapshot(calls)
+                    val incoming = calls.firstOrNull {
+                        it.parsedStatus == com.example.data.CallStatus.RINGING && it.callerUid != currentUserId
+                    }
+                    if (incoming != null) {
+                        if (lastRingingCallId != incoming.id) {
+                            lastRingingCallId = incoming.id
+                            val callerLabel = activeLocalPrefs.partnerNickname.ifBlank {
+                                incoming.callerName.ifBlank { activePartnerName }
+                            }
+                            JustUsNotificationManager.showIncomingCallNotification(
+                                context = appContext,
+                                partnerName = callerLabel,
+                                callType = incoming.parsedCallType,
+                                prefs = activeLocalPrefs
+                            )
+                        }
+                    } else if (lastRingingCallId != null) {
+                        lastRingingCallId = null
+                        JustUsNotificationManager.cancelIncomingCallNotification(appContext)
+                    }
                 }
+        }
+        viewModelScope.launch {
+            messages.collect { state ->
+                val list = (state as? UiState.Success)?.data ?: return@collect
+                if (!messagesBaselineReady) {
+                    knownMessageIds.addAll(list.map { it.id })
+                    messagesBaselineReady = true
+                    return@collect
+                }
+                val newPartnerMsgs = list.filter { it.id !in knownMessageIds && it.senderUid != currentUserId }
+                knownMessageIds.addAll(list.map { it.id })
+                if (!isChatVisible && newPartnerMsgs.isNotEmpty()) {
+                    val newest = newPartnerMsgs.last()
+                    val preview = when (newest.parsedType) {
+                        MessageType.IMAGE -> "Sent a photo 📷"
+                        MessageType.VOICE -> "Sent a voice note 🎤"
+                        MessageType.FILE -> newest.fileName ?: "Sent a file"
+                        else -> newest.body
+                    }
+                    val senderLabel = activeLocalPrefs.partnerNickname.ifBlank {
+                        newest.senderName.ifBlank { activePartnerName }
+                    }
+                    JustUsNotificationManager.showMessageNotification(
+                        context = appContext,
+                        partnerName = senderLabel,
+                        preview = preview,
+                        isLoveNote = newest.parsedType == MessageType.LOVE_NOTE,
+                        prefs = activeLocalPrefs
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            touches.collect { state ->
+                val list = (state as? UiState.Success)?.data ?: return@collect
+                if (!touchesBaselineReady) {
+                    knownTouchIds.addAll(list.map { it.id })
+                    touchesBaselineReady = true
+                    return@collect
+                }
+                val newestPartnerTouch = list.firstOrNull { it.id !in knownTouchIds && it.senderUid != currentUserId }
+                knownTouchIds.addAll(list.map { it.id })
+                if (newestPartnerTouch != null) {
+                    val senderLabel = activeLocalPrefs.partnerNickname.ifBlank {
+                        newestPartnerTouch.senderName.ifBlank { activePartnerName }
+                    }
+                    JustUsNotificationManager.showTouchNotification(
+                        context = appContext,
+                        partnerName = senderLabel,
+                        emoji = newestPartnerTouch.emoji,
+                        label = newestPartnerTouch.label,
+                        prefs = activeLocalPrefs
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            latestDoodle.collect { state ->
+                val doodle = (state as? UiState.Success)?.data ?: return@collect
+                // Always keep the Home/Lock screen widget synced with the latest doodle
+                JustUsDoodleWidgetProvider.cacheAndRefresh(appContext, doodle)
+                val ts = doodle.updatedAt?.toDate()?.time ?: 0L
+                if (!doodleBaselineReady) {
+                    lastDoodleTimestampMs = ts
+                    doodleBaselineReady = true
+                    return@collect
+                }
+                if (ts > lastDoodleTimestampMs) {
+                    lastDoodleTimestampMs = ts
+                    if (doodle.authorUid != currentUserId) {
+                        val senderLabel = activeLocalPrefs.partnerNickname.ifBlank {
+                            doodle.authorName.ifBlank { activePartnerName }
+                        }
+                        JustUsNotificationManager.showDoodleNotification(
+                            context = appContext,
+                            partnerName = senderLabel,
+                            noteText = doodle.noteText,
+                            prefs = activeLocalPrefs
+                        )
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            games.collect { state ->
+                val list = (state as? UiState.Success)?.data ?: return@collect
+                if (!gamesBaselineReady) {
+                    list.forEach { g -> lastGameUpdateMs[g.id] = g.updatedAt?.toDate()?.time ?: 0L }
+                    gamesBaselineReady = true
+                    return@collect
+                }
+                list.forEach { game ->
+                    val ts = game.updatedAt?.toDate()?.time ?: 0L
+                    val prev = lastGameUpdateMs[game.id] ?: 0L
+                    if (ts > prev) {
+                        lastGameUpdateMs[game.id] = ts
+                        if (game.lastMoveByUid != null && game.lastMoveByUid != currentUserId) {
+                            val label = when (game.parsedType) {
+                                GameType.TIC_TAC_TOE -> if (game.parsedStatus == GameStatus.FINISHED) "Tic-Tac-Toe round finished!" else "Your turn in Heart Tic-Tac-Toe!"
+                                GameType.WOULD_YOU_RATHER -> "Made a pick in Would You Rather!"
+                                GameType.QUIZ -> "Answered the Sync Quiz!"
+                            }
+                            JustUsNotificationManager.showGameNotification(
+                                context = appContext,
+                                partnerName = activePartnerName,
+                                message = label,
+                                prefs = activeLocalPrefs
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
     fun syncCallContext(couple: CoupleSpace?, partner: CoupleMember?, localPrefs: LocalPrefs) {
+        activeLocalPrefs = localPrefs
+        activePartnerName = localPrefs.partnerNickname.ifBlank {
+            partner?.displayName?.ifBlank { "Partner" } ?: "Partner"
+        }
+        JustUsNotificationManager.ensureChannels(appContext, localPrefs)
         callCoordinator.updateContext(
             couple = couple,
             myName = currentDisplayName(),
             partner = partner,
             localPrefs = localPrefs
         )
+    }
+
+    fun setChatVisible(visible: Boolean) {
+        isChatVisible = visible
     }
 
     private fun <T> Flow<T>.toUiStateFlow(fallbackError: String): StateFlow<UiState<T>> =
@@ -409,11 +589,215 @@ class JustUsViewModel(
         }
     }
 
-    fun updateActivityStatus(label: String, appName: String, mode: ActivityMode) {
+    fun updateActivityStatus(label: String, appName: String, mode: ActivityMode, force: Boolean = false) {
         val couple = currentCouple() ?: return
+        val key = "${mode.name}|$label|$appName"
+        if (!force && mode == ActivityMode.AUTO && key == lastSyncedActivityKey) return
+        lastSyncedActivityKey = key
         viewModelScope.launch {
             repository.updateActivityStatus(couple.id, label, appName, mode)
                 .onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
+        }
+    }
+
+    fun updateNowPlaying(title: String, artist: String, appName: String, force: Boolean = false) {
+        val couple = currentCouple() ?: return
+        val key = "$title|$artist|$appName"
+        if (!force && key == lastSyncedMusicKey) return
+        lastSyncedMusicKey = key
+        viewModelScope.launch {
+            repository.updateNowPlaying(couple.id, title, artist, appName)
+                .onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
+        }
+    }
+
+    fun sendDoodle(imageBase64: String, noteText: String, bgHex: String) {
+        val couple = currentCouple() ?: run {
+            _toastMessage.tryEmit("Create or join your private space on the Us tab first.")
+            return
+        }
+        viewModelScope.launch {
+            repository.saveSharedDoodle(couple, currentDisplayName(), imageBase64, noteText, bgHex)
+                .onSuccess {
+                    JustUsDoodleWidgetProvider.cacheAndRefresh(
+                        appContext,
+                        SharedDoodle(
+                            id = "latest",
+                            coupleId = couple.id,
+                            authorUid = currentUserId,
+                            authorName = currentDisplayName(),
+                            memberUids = couple.memberUids,
+                            imageBase64 = imageBase64,
+                            noteText = noteText.takeIf { it.isNotBlank() },
+                            bgHex = bgHex
+                        )
+                    )
+                    _toastMessage.tryEmit("Sent to your partner's widget! 🎨")
+                }
+                .onFailure { err ->
+                    _toastMessage.tryEmit(friendlyFirestoreMessage(err))
+                }
+        }
+    }
+
+    // --- Real-Time Couple Mini-Games ---
+
+    private fun currentGamesList(): List<CoupleGameSession> =
+        (games.value as? UiState.Success)?.data.orEmpty()
+
+    private fun partnerUidOf(couple: CoupleSpace): String =
+        couple.memberUids.firstOrNull { it != currentUserId } ?: currentUserId
+
+    fun playTicTacToeMove(cellIndex: Int) {
+        val couple = currentCouple() ?: return
+        if (cellIndex !in 0..8) return
+        val existing = currentGamesList().firstOrNull { it.gameType == GameType.TIC_TAC_TOE.name }
+        val board = (existing?.boardState ?: "_________").padEnd(9, '_').take(9).toCharArray()
+        if (existing != null && existing.parsedStatus == GameStatus.FINISHED) return
+        if (existing != null && existing.turnUid != null && existing.turnUid != currentUserId) return
+        if (board[cellIndex] != '_') return
+
+        val creatorUid = existing?.creatorUid?.takeIf { it.isNotBlank() } ?: currentUserId
+        val amCreator = creatorUid == currentUserId
+        board[cellIndex] = if (amCreator) 'X' else 'O'
+        val newBoard = String(board)
+
+        val winLines = listOf(
+            intArrayOf(0, 1, 2), intArrayOf(3, 4, 5), intArrayOf(6, 7, 8),
+            intArrayOf(0, 3, 6), intArrayOf(1, 4, 7), intArrayOf(2, 5, 8),
+            intArrayOf(0, 4, 8), intArrayOf(2, 4, 6)
+        )
+        val hasWin = winLines.any { (a, b, c) ->
+            board[a] != '_' && board[a] == board[b] && board[b] == board[c]
+        }
+        val isDraw = !hasWin && '_' !in newBoard
+        val nextStatus = if (hasWin || isDraw) GameStatus.FINISHED else GameStatus.ACTIVE
+        val winner = when {
+            hasWin -> currentUserId
+            isDraw -> "DRAW"
+            else -> null
+        }
+        val nextTurn = if (hasWin || isDraw) currentUserId else partnerUidOf(couple)
+        val creatorWins = (existing?.creatorWins ?: 0L) + if (hasWin && amCreator) 1L else 0L
+        val partnerWins = (existing?.partnerWins ?: 0L) + if (hasWin && !amCreator) 1L else 0L
+        val round = existing?.round ?: 1L
+
+        val full = mutableMapOf<String, Any>(
+            "creatorUid" to creatorUid,
+            "gameType" to GameType.TIC_TAC_TOE.name,
+            "status" to nextStatus.name,
+            "boardState" to newBoard,
+            "turnUid" to nextTurn,
+            "promptIndex" to 0L,
+            "round" to round,
+            "creatorWins" to creatorWins,
+            "partnerWins" to partnerWins,
+            "lastMoveByUid" to currentUserId
+        )
+        if (winner != null) full["winnerUid"] = winner
+        val updates = mutableMapOf<String, Any>(
+            "status" to nextStatus.name,
+            "boardState" to newBoard,
+            "turnUid" to nextTurn,
+            "winnerUid" to (winner ?: FieldValue.delete()),
+            "creatorWins" to creatorWins,
+            "partnerWins" to partnerWins,
+            "lastMoveByUid" to currentUserId
+        )
+        viewModelScope.launch {
+            repository.saveGameState(couple, "tic_tac_toe", full, updates)
+                .onFailure { _toastMessage.tryEmit(friendlyFirestoreMessage(it)) }
+        }
+    }
+
+    fun resetTicTacToe() {
+        val couple = currentCouple() ?: return
+        val existing = currentGamesList().firstOrNull { it.gameType == GameType.TIC_TAC_TOE.name }
+        val creatorUid = existing?.creatorUid?.takeIf { it.isNotBlank() } ?: currentUserId
+        val nextRound = (existing?.round ?: 1L) + 1L
+        val full = mapOf<String, Any>(
+            "creatorUid" to creatorUid,
+            "gameType" to GameType.TIC_TAC_TOE.name,
+            "status" to GameStatus.ACTIVE.name,
+            "boardState" to "_________",
+            "turnUid" to currentUserId,
+            "promptIndex" to 0L,
+            "round" to nextRound,
+            "creatorWins" to (existing?.creatorWins ?: 0L),
+            "partnerWins" to (existing?.partnerWins ?: 0L),
+            "lastMoveByUid" to currentUserId
+        )
+        val updates = mapOf<String, Any>(
+            "status" to GameStatus.ACTIVE.name,
+            "boardState" to "_________",
+            "turnUid" to currentUserId,
+            "winnerUid" to FieldValue.delete(),
+            "round" to nextRound,
+            "lastMoveByUid" to currentUserId
+        )
+        viewModelScope.launch {
+            repository.saveGameState(couple, "tic_tac_toe", full, updates)
+                .onFailure { _toastMessage.tryEmit(friendlyFirestoreMessage(it)) }
+        }
+    }
+
+    fun submitGamePick(gameType: GameType, docId: String, option: String) {
+        val couple = currentCouple() ?: return
+        val cleanOpt = option.trim().take(200)
+        if (cleanOpt.isEmpty()) return
+        val existing = currentGamesList().firstOrNull { it.gameType == gameType.name }
+        val creatorUid = existing?.creatorUid?.takeIf { it.isNotBlank() } ?: currentUserId
+        val amCreator = creatorUid == currentUserId
+        val pickField = if (amCreator) "pickCreator" else "pickPartner"
+        val promptIndex = existing?.promptIndex ?: 0L
+        val round = existing?.round ?: 1L
+        val full = mapOf<String, Any>(
+            "creatorUid" to creatorUid,
+            "gameType" to gameType.name,
+            "status" to GameStatus.ACTIVE.name,
+            "promptIndex" to promptIndex,
+            pickField to cleanOpt,
+            "round" to round,
+            "creatorWins" to (existing?.creatorWins ?: 0L),
+            "partnerWins" to (existing?.partnerWins ?: 0L),
+            "lastMoveByUid" to currentUserId
+        )
+        val updates = mapOf<String, Any>(
+            pickField to cleanOpt,
+            "lastMoveByUid" to currentUserId
+        )
+        viewModelScope.launch {
+            repository.saveGameState(couple, docId, full, updates)
+                .onFailure { _toastMessage.tryEmit(friendlyFirestoreMessage(it)) }
+        }
+    }
+
+    fun advanceGameRound(gameType: GameType, docId: String, poolSize: Int) {
+        val couple = currentCouple() ?: return
+        val existing = currentGamesList().firstOrNull { it.gameType == gameType.name }
+        val creatorUid = existing?.creatorUid?.takeIf { it.isNotBlank() } ?: currentUserId
+        val nextIndex = (((existing?.promptIndex ?: 0L) + 1L) % poolSize.coerceAtLeast(1)).coerceAtLeast(0L)
+        val nextRound = (existing?.round ?: 1L) + 1L
+        val full = mapOf<String, Any>(
+            "creatorUid" to creatorUid,
+            "gameType" to gameType.name,
+            "status" to GameStatus.ACTIVE.name,
+            "promptIndex" to nextIndex,
+            "round" to nextRound,
+            "creatorWins" to (existing?.creatorWins ?: 0L),
+            "partnerWins" to (existing?.partnerWins ?: 0L),
+            "lastMoveByUid" to currentUserId
+        )
+        val updates = mapOf<String, Any>(
+            "promptIndex" to nextIndex,
+            "round" to nextRound,
+            "pickCreator" to FieldValue.delete(),
+            "pickPartner" to FieldValue.delete(),
+            "lastMoveByUid" to currentUserId
+        )
+        viewModelScope.launch {
+            repository.saveGameState(couple, docId, full, updates)
+                .onFailure { _toastMessage.tryEmit(friendlyFirestoreMessage(it)) }
         }
     }
 
@@ -537,6 +921,7 @@ class JustUsViewModel(
     }
 
     suspend fun clearSharingBeforeSignOut() {
+        JustUsNotificationManager.cancelIncomingCallNotification(appContext)
         callCoordinator.teardownForSignOut()
         repository.clearAllSharingOnSignOut(currentCouple()?.id)
     }

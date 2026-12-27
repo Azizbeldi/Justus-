@@ -142,6 +142,10 @@ data class CoupleMember(
     val activityAppName: String? = null,
     val activityMode: String = ActivityMode.OFF.name,
     val activityUpdatedAt: Timestamp? = null,
+    val nowPlayingTitle: String? = null,
+    val nowPlayingArtist: String? = null,
+    val nowPlayingApp: String? = null,
+    val nowPlayingUpdatedAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun isLocationFresh(nowMillis: Long = System.currentTimeMillis()): Boolean {
@@ -154,6 +158,12 @@ data class CoupleMember(
         if (!activitySharingEnabled || activityLabel.isNullOrBlank()) return false
         val ts = activityUpdatedAt?.toDate()?.time ?: return false
         return (nowMillis - ts) <= 30 * 60 * 1000L
+    }
+
+    fun isMusicFresh(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (nowPlayingTitle.isNullOrBlank()) return false
+        val ts = nowPlayingUpdatedAt?.toDate()?.time ?: return false
+        return (nowMillis - ts) <= 15 * 60 * 1000L
     }
 }
 
@@ -297,3 +307,89 @@ data class DailyPromptAnswer(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+enum class RingtoneStyle(val label: String, val rawName: String?) {
+    STARLIGHT("Starlight", "ringtone_starlight"),
+    HEARTBEAT("Heartbeat", "ringtone_heartbeat"),
+    VELVET("Velvet", "ringtone_velvet"),
+    SYSTEM("System", null);
+
+    companion object {
+        fun fromRaw(raw: String?): RingtoneStyle =
+            entries.firstOrNull { it.name == raw } ?: STARLIGHT
+    }
+}
+
+enum class NotifSoundStyle(val label: String, val rawName: String?) {
+    BLOOM("Bloom", "notif_bloom"),
+    SPARKLE("Sparkle", "notif_sparkle"),
+    BUBBLE("Bubble", "notif_bubble"),
+    SYSTEM("System", null);
+
+    companion object {
+        fun fromRaw(raw: String?): NotifSoundStyle =
+            entries.firstOrNull { it.name == raw } ?: BLOOM
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SharedDoodle(
+    @DocumentId val id: String = "",
+    val coupleId: String = "",
+    val authorUid: String = "",
+    val authorName: String = "",
+    val memberUids: List<String> = emptyList(),
+    val imageBase64: String? = null,
+    val noteText: String? = null,
+    val bgHex: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+enum class GameType(val label: String, val emoji: String) {
+    TIC_TAC_TOE("Heart Tic-Tac-Toe", "❤️"),
+    WOULD_YOU_RATHER("Would You Rather", "🤔"),
+    QUIZ("Couple Quiz", "✨");
+
+    companion object {
+        fun fromRaw(raw: String?): GameType =
+            entries.firstOrNull { it.name == raw } ?: TIC_TAC_TOE
+    }
+}
+
+enum class GameStatus {
+    ACTIVE, FINISHED;
+
+    companion object {
+        fun fromRaw(raw: String?): GameStatus =
+            entries.firstOrNull { it.name == raw } ?: ACTIVE
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CoupleGameSession(
+    @DocumentId val id: String = "",
+    val coupleId: String = "",
+    val creatorUid: String = "",
+    val memberUids: List<String> = emptyList(),
+    val gameType: String = GameType.TIC_TAC_TOE.name,
+    val status: String = GameStatus.ACTIVE.name,
+    val boardState: String? = "_________",
+    val turnUid: String? = null,
+    val winnerUid: String? = null,
+    val promptIndex: Long = 0L,
+    val pickCreator: String? = null,
+    val pickPartner: String? = null,
+    val round: Long = 1L,
+    val creatorWins: Long = 0L,
+    val partnerWins: Long = 0L,
+    val lastMoveByUid: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val parsedType: GameType get() = GameType.fromRaw(gameType)
+    val parsedStatus: GameStatus get() = GameStatus.fromRaw(status)
+}
+

@@ -3,6 +3,7 @@ package com.example
 import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -58,7 +59,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -66,18 +70,25 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.ActivityDetectionHelper
 import com.example.data.ActivityMode
 import com.example.data.CallType
+import com.example.data.CoupleFunData
+import com.example.data.GameType
 import com.example.data.JustUsRepository
 import com.example.data.LocalPrefs
 import com.example.data.MemorySource
 import com.example.data.MemoryType
 import com.example.data.MessageType
+import com.example.data.NotifSoundStyle
+import com.example.data.RingtoneStyle
 import com.example.data.ThemePreferences
 import com.example.data.UiState
 import com.example.data.authStateFlow
 import com.example.data.performSafeSignOut
+import com.example.notifications.JustUsNotificationManager
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CallExperienceLayer
 import com.example.ui.screens.ChatScreen
+import com.example.ui.screens.DoodleCanvasScreen
+import com.example.ui.screens.GamesScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MemoriesScreen
 import com.example.ui.screens.MinimizedCallFloatingBar
@@ -93,6 +104,8 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private data class NavTab(
@@ -111,8 +124,12 @@ private val JustUsTabs = listOf(
 )
 
 class MainActivity : ComponentActivity() {
+    private val pendingTab = mutableStateOf<String?>(null)
+    private val pendingScreen = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleDeepLinkIntent(intent)
         enableEdgeToEdge()
         setContent {
             val context = applicationContext
@@ -125,9 +142,35 @@ class MainActivity : ComponentActivity() {
             ) {
                 JustUsRoot(
                     themePrefs = themePrefs,
-                    localPrefs = localPrefs
+                    localPrefs = localPrefs,
+                    deepLinkTab = pendingTab.value,
+                    deepLinkScreen = pendingScreen.value,
+                    onConsumeDeepLink = {
+                        pendingTab.value = null
+                        pendingScreen.value = null
+                    }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        if (intent == null) return
+        val tab = intent.getStringExtra(JustUsNotificationManager.EXTRA_OPEN_TAB)
+        val screen = intent.getStringExtra(JustUsNotificationManager.EXTRA_OPEN_SCREEN)
+        if (!tab.isNullOrBlank()) {
+            pendingTab.value = tab
+            intent.removeExtra(JustUsNotificationManager.EXTRA_OPEN_TAB)
+        }
+        if (!screen.isNullOrBlank()) {
+            pendingScreen.value = screen
+            intent.removeExtra(JustUsNotificationManager.EXTRA_OPEN_SCREEN)
         }
     }
 }
@@ -136,6 +179,9 @@ class MainActivity : ComponentActivity() {
 private fun JustUsRoot(
     themePrefs: ThemePreferences,
     localPrefs: LocalPrefs,
+    deepLinkTab: String?,
+    deepLinkScreen: String?,
+    onConsumeDeepLink: () -> Unit,
     auth: FirebaseAuth = Firebase.auth
 ) {
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
@@ -148,7 +194,10 @@ private fun JustUsRoot(
             JustUsAuthenticatedShell(
                 currentUserId = user.uid,
                 themePrefs = themePrefs,
-                localPrefs = localPrefs
+                localPrefs = localPrefs,
+                deepLinkTab = deepLinkTab,
+                deepLinkScreen = deepLinkScreen,
+                onConsumeDeepLink = onConsumeDeepLink
             )
         }
     }
@@ -158,7 +207,10 @@ private fun JustUsRoot(
 private fun JustUsAuthenticatedShell(
     currentUserId: String,
     themePrefs: ThemePreferences,
-    localPrefs: LocalPrefs
+    localPrefs: LocalPrefs,
+    deepLinkTab: String?,
+    deepLinkScreen: String?,
+    onConsumeDeepLink: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -184,6 +236,8 @@ private fun JustUsAuthenticatedShell(
     val datesState by viewModel.specialDates.collectAsStateWithLifecycle()
     val touchesState by viewModel.touches.collectAsStateWithLifecycle()
     val promptAnswersState by viewModel.promptAnswers.collectAsStateWithLifecycle()
+    val latestDoodleState by viewModel.latestDoodle.collectAsStateWithLifecycle()
+    val gamesState by viewModel.games.collectAsStateWithLifecycle()
     val callState by viewModel.callState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
@@ -195,6 +249,8 @@ private fun JustUsAuthenticatedShell(
     val dates = (datesState as? UiState.Success)?.data.orEmpty()
     val touches = (touchesState as? UiState.Success)?.data.orEmpty()
     val promptAnswers = (promptAnswersState as? UiState.Success)?.data.orEmpty()
+    val latestDoodle = (latestDoodleState as? UiState.Success)?.data
+    val games = (gamesState as? UiState.Success)?.data.orEmpty()
 
     val me = members.firstOrNull { it.userId == currentUserId }
     val partner = members.firstOrNull { it.userId != currentUserId }
@@ -207,8 +263,24 @@ private fun JustUsAuthenticatedShell(
     }
 
     var selectedTab by rememberSaveable { mutableStateOf("Home") }
+    var activeSubScreen by rememberSaveable { mutableStateOf<String?>(null) }
 
-    if (selectedTab != "Home") {
+    LaunchedEffect(deepLinkTab, deepLinkScreen) {
+        if (deepLinkScreen != null) {
+            activeSubScreen = deepLinkScreen
+            onConsumeDeepLink()
+        } else if (deepLinkTab != null) {
+            selectedTab = deepLinkTab
+            activeSubScreen = null
+            onConsumeDeepLink()
+        }
+    }
+
+    LaunchedEffect(selectedTab, activeSubScreen) {
+        viewModel.setChatVisible(selectedTab == "Chat" && activeSubScreen == null)
+    }
+
+    if (activeSubScreen == null && selectedTab != "Home") {
         BackHandler { selectedTab = "Home" }
     }
 
@@ -284,9 +356,21 @@ private fun JustUsAuthenticatedShell(
         }
     }
 
-    // Refresh auto-detected foreground app when user returns to JustUs
-    DisposableEffect(localPrefs.autoActivityEnabled, localPrefs.shareAppName, localPrefs.excludedPackages, couple?.id) {
-        if (couple != null && localPrefs.autoActivityEnabled && ActivityDetectionHelper.hasUsageAccess(context)) {
+    // Live auto-detection for foreground app & now-playing music (on resume + foreground polling)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    fun refreshLiveDetection() {
+        if (couple == null) return
+        if (localPrefs.shareMusicEnabled && ActivityDetectionHelper.hasMediaSessionAccess(context)) {
+            val track = ActivityDetectionHelper.getNowPlayingTrack(
+                context, localPrefs.excludedPackages, localPrefs.shareAppName
+            )
+            if (track != null) {
+                viewModel.updateNowPlaying(track.title, track.artist, track.appName)
+            } else {
+                viewModel.updateNowPlaying("", "", "")
+            }
+        }
+        if (localPrefs.autoActivityEnabled && ActivityDetectionHelper.hasUsageAccess(context)) {
             val detected = ActivityDetectionHelper.getForegroundActivity(
                 context, localPrefs.excludedPackages, localPrefs.shareAppName
             )
@@ -294,7 +378,25 @@ private fun JustUsAuthenticatedShell(
                 viewModel.updateActivityStatus(detected.label, detected.appName, ActivityMode.AUTO)
             }
         }
-        onDispose { }
+    }
+
+    DisposableEffect(lifecycleOwner, localPrefs.autoActivityEnabled, localPrefs.shareMusicEnabled, localPrefs.shareAppName, localPrefs.excludedPackages, couple?.id) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshLiveDetection()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(localPrefs.autoActivityEnabled, localPrefs.shareMusicEnabled, localPrefs.shareAppName, localPrefs.excludedPackages, couple?.id) {
+        if (couple != null && (localPrefs.autoActivityEnabled || localPrefs.shareMusicEnabled)) {
+            while (isActive) {
+                refreshLiveDetection()
+                delay(15_000L)
+            }
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -305,7 +407,7 @@ private fun JustUsAuthenticatedShell(
                 contentWindowInsets = WindowInsets.safeDrawing,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 bottomBar = {
-                    if (!useRail) {
+                    if (!useRail && activeSubScreen == null) {
                         NavigationBar {
                             JustUsTabs.forEach { tab ->
                                 val selected = selectedTab == tab.route
@@ -327,7 +429,7 @@ private fun JustUsAuthenticatedShell(
                 }
             ) { innerPadding ->
                 Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                    if (useRail) {
+                    if (useRail && activeSubScreen == null) {
                         NavigationRail {
                             JustUsTabs.forEach { tab ->
                                 val selected = selectedTab == tab.route
@@ -358,44 +460,107 @@ private fun JustUsAuthenticatedShell(
                         )
 
                         Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                            when (selectedTab) {
-                                "Home" -> HomeScreen(
-                                    currentUserId = currentUserId,
-                                    profile = profile,
-                                    couple = couple,
-                                    me = me,
-                                    partner = partner,
+                            when (activeSubScreen) {
+                                JustUsNotificationManager.SCREEN_DOODLE -> DoodleCanvasScreen(
+                                    latestDoodle = latestDoodle,
                                     partnerDisplayName = partnerDisplayName,
                                     localPrefs = localPrefs,
-                                    messages = messages,
-                                    memories = memories,
-                                    dates = dates,
-                                    touches = touches,
-                                    promptAnswers = promptAnswers,
-                                    onSendTouch = viewModel::sendLoveTouch,
-                                    onStartCall = ::launchCall,
-                                    onUpdateMood = viewModel::updateMood,
-                                    onSubmitPromptAnswer = viewModel::submitPromptAnswer,
-                                    onSavePromptToMemory = { title, caption ->
+                                    onSendDoodle = viewModel::sendDoodle,
+                                    onSaveDoodleToMemory = { imgB64, note ->
                                         viewModel.addMemory(
-                                            title = title,
-                                            caption = caption,
-                                            type = MemoryType.NOTE,
+                                            title = if (note.isNotBlank()) "Doodle: ${note.take(40)}" else "Shared Screen Doodle",
+                                            caption = note.ifBlank { "Drawn inside JustUs Live Note" },
+                                            type = MemoryType.PHOTO,
                                             dateMillis = System.currentTimeMillis(),
+                                            mediaBase64 = imgB64,
+                                            mediaMimeType = "image/png",
                                             source = MemorySource.MANUAL
                                         )
                                     },
-                                    onSendDateIdeaToChat = { idea ->
+                                    onShowToast = viewModel::showToast,
+                                    onBack = { activeSubScreen = null }
+                                )
+
+                                JustUsNotificationManager.SCREEN_GAMES -> GamesScreen(
+                                    currentUserId = currentUserId,
+                                    couple = couple,
+                                    partnerDisplayName = partnerDisplayName,
+                                    localPrefs = localPrefs,
+                                    games = games,
+                                    onTicTacToeMove = viewModel::playTicTacToeMove,
+                                    onResetTicTacToe = viewModel::resetTicTacToe,
+                                    onSubmitWyrPick = { opt ->
+                                        viewModel.submitGamePick(GameType.WOULD_YOU_RATHER, "would_you_rather", opt)
+                                    },
+                                    onNextWyrRound = {
+                                        viewModel.advanceGameRound(
+                                            GameType.WOULD_YOU_RATHER,
+                                            "would_you_rather",
+                                            CoupleFunData.WouldYouRatherList.size
+                                        )
+                                    },
+                                    onSubmitQuizPick = { opt ->
+                                        viewModel.submitGamePick(GameType.QUIZ, "couple_quiz", opt)
+                                    },
+                                    onNextQuizRound = {
+                                        viewModel.advanceGameRound(
+                                            GameType.QUIZ,
+                                            "couple_quiz",
+                                            CoupleFunData.CoupleQuizList.size
+                                        )
+                                    },
+                                    onSendTruthOrDareToChat = { type, prompt ->
                                         viewModel.sendMessage(
                                             type = MessageType.LOVE_NOTE,
-                                            body = "${idea.emoji} Date Night Idea: ${idea.title}\n${idea.description}",
+                                            body = "🎲 $type: $prompt",
                                             autoSaveToMemories = localPrefs.autoSaveChatMoments
                                         ) {
-                                            viewModel.showToast("Date idea sent to Chat!")
+                                            viewModel.showToast("$type sent to Chat!")
                                         }
                                     },
-                                    onNavigateToTab = { selectedTab = it }
+                                    onBack = { activeSubScreen = null }
                                 )
+
+                                else -> when (selectedTab) {
+                                    "Home" -> HomeScreen(
+                                        currentUserId = currentUserId,
+                                        profile = profile,
+                                        couple = couple,
+                                        me = me,
+                                        partner = partner,
+                                        partnerDisplayName = partnerDisplayName,
+                                        localPrefs = localPrefs,
+                                        messages = messages,
+                                        memories = memories,
+                                        dates = dates,
+                                        touches = touches,
+                                        promptAnswers = promptAnswers,
+                                        onSendTouch = viewModel::sendLoveTouch,
+                                        onStartCall = ::launchCall,
+                                        onUpdateMood = viewModel::updateMood,
+                                        onSubmitPromptAnswer = viewModel::submitPromptAnswer,
+                                        onSavePromptToMemory = { title, caption ->
+                                            viewModel.addMemory(
+                                                title = title,
+                                                caption = caption,
+                                                type = MemoryType.NOTE,
+                                                dateMillis = System.currentTimeMillis(),
+                                                source = MemorySource.MANUAL
+                                            )
+                                        },
+                                        onSendDateIdeaToChat = { idea ->
+                                            viewModel.sendMessage(
+                                                type = MessageType.LOVE_NOTE,
+                                                body = "${idea.emoji} Date Night Idea: ${idea.title}\n${idea.description}",
+                                                autoSaveToMemories = localPrefs.autoSaveChatMoments
+                                            ) {
+                                                viewModel.showToast("Date idea sent to Chat!")
+                                            }
+                                        },
+                                        onNavigateToTab = { selectedTab = it },
+                                        onOpenDoodle = { activeSubScreen = JustUsNotificationManager.SCREEN_DOODLE },
+                                        onOpenGames = { activeSubScreen = JustUsNotificationManager.SCREEN_GAMES }
+                                    )
 
                                 "Chat" -> ChatScreen(
                                     currentUserId = currentUserId,
@@ -436,8 +601,12 @@ private fun JustUsAuthenticatedShell(
                                     onUpdateLocation = viewModel::updateLiveLocation,
                                     onClearLocation = viewModel::clearLiveLocation,
                                     onUpdateActivity = viewModel::updateActivityStatus,
+                                    onUpdateNowPlaying = viewModel::updateNowPlaying,
                                     onSetAutoActivityPref = { enabled ->
                                         scope.launch { themePrefs.setAutoActivityEnabled(enabled) }
+                                    },
+                                    onSetShareMusicPref = { enabled ->
+                                        scope.launch { themePrefs.setShareMusicEnabled(enabled) }
                                     },
                                     onSetShareAppNamePref = { enabled ->
                                         scope.launch { themePrefs.setShareAppName(enabled) }
@@ -507,6 +676,19 @@ private fun JustUsAuthenticatedShell(
                                     onSetAutoSaveChatMoments = { enabled ->
                                         scope.launch { themePrefs.setAutoSaveChatMoments(enabled) }
                                     },
+                                    onSetRingtoneStyle = { style: RingtoneStyle ->
+                                        scope.launch { themePrefs.setRingtoneStyle(style) }
+                                    },
+                                    onSetNotifSoundStyle = { style: NotifSoundStyle ->
+                                        scope.launch { themePrefs.setNotifSoundStyle(style) }
+                                    },
+                                    onSetNotificationsEnabled = { enabled ->
+                                        scope.launch { themePrefs.setNotificationsEnabled(enabled) }
+                                    },
+                                    onSetVibrationEnabled = { enabled ->
+                                        scope.launch { themePrefs.setVibrationEnabled(enabled) }
+                                    },
+                                    onOpenDoodle = { activeSubScreen = JustUsNotificationManager.SCREEN_DOODLE },
                                     onSetTurnConfig = { url, user, pass ->
                                         scope.launch { themePrefs.setTurnConfig(url, user, pass) }
                                     },
@@ -521,6 +703,7 @@ private fun JustUsAuthenticatedShell(
                                     },
                                     onShowToast = viewModel::showToast
                                 )
+                            }
                             }
                         }
                     }
@@ -552,7 +735,9 @@ private fun JustUsAuthenticatedShell(
             onToggleRecordingConsent = viewModel::toggleRecordingConsent,
             onSendReaction = viewModel::sendCallReaction,
             onSetMinimized = viewModel::setCallMinimized,
-            onShowToast = viewModel::showToast
+            onShowToast = viewModel::showToast,
+            ringtoneStyle = localPrefs.ringtoneStyle,
+            vibrationEnabled = localPrefs.vibrationEnabled
         )
     }
 }

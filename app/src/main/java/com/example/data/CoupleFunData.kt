@@ -23,6 +23,22 @@ data class DateNightIdea(
     val vibe: String
 )
 
+data class WouldYouRatherItem(
+    val question: String,
+    val optionA: String,
+    val optionB: String
+)
+
+data class CoupleQuizItem(
+    val question: String,
+    val options: List<String>
+)
+
+data class TruthOrDareItem(
+    val type: String, // "Truth" or "Dare"
+    val prompt: String
+)
+
 object CoupleFunData {
 
     val MoodPresets = listOf(
@@ -81,6 +97,43 @@ object CoupleFunData {
         DateNightIdea("🧁", "Midnight Dessert Run", "Sneak out for waffles, gelato, or hot chocolate — or raid the kitchen for mug cakes.", "Spontaneous"),
         DateNightIdea("🎧", "5-Song Listening Party", "Each picks 5 tracks that capture your current mood or story and explain why each song matters.", "Music"),
         DateNightIdea("💌", "Future Us Time Capsule", "Write a Love Note in chat tonight imagining where you'll be together exactly one year from today.", "Sweet")
+    )
+
+    val WouldYouRatherList = listOf(
+        WouldYouRatherItem("For our next getaway, would you pick…", "Cozy mountain cabin 🔥", "Sunny beach villa 🌊"),
+        WouldYouRatherItem("Ideal lazy Sunday together?", "Breakfast in bed & movies 🥞", "Long walk & coffee shop ☕"),
+        WouldYouRatherItem("Would you rather receive…", "A handwritten love letter 💌", "A surprise mini trip ✈️"),
+        WouldYouRatherItem("Late-night craving together?", "Sweet dessert run 🍦", "Savory pizza & fries 🍕"),
+        WouldYouRatherItem("More fun together?", "Cooking a wild new recipe 🍳", "Stargazing with music 🌌"),
+        WouldYouRatherItem("If we could time-travel once…", "Relive our very first date 💫", "Peek 10 years in the future 🏡"),
+        WouldYouRatherItem("Which call vibe right now?", "2-hour chaotic giggling 😂", "Quiet falling asleep together 🌙"),
+        WouldYouRatherItem("Choose a couple superpower:", "Instant teleportation to each other ✨", "Share dreams every night 💤"),
+        WouldYouRatherItem("Matching outfits or matching mugs?", "Matching cozy hoodies 🧥", "Matching morning mugs ☕"),
+        WouldYouRatherItem("Pick our movie genre tonight:", "Comfort rom-com 💖", "Edge-of-seat thriller 🎬")
+    )
+
+    val CoupleQuizList = listOf(
+        CoupleQuizItem("Which snack wins my heart instantly?", listOf("Chocolate & sweets", "Chips & salty snacks", "Ice cream / gelato", "Fresh fruit & cheese")),
+        CoupleQuizItem("My go-to morning energy?", listOf("Iced coffee ASAP", "Warm tea or cozy sip", "Water & slow stretch", "Sleep 10 more minutes")),
+        CoupleQuizItem("What makes me feel most loved?", listOf("Sweet words & notes", "Quality unhurried time", "Little thoughtful acts", "Big warm hugs")),
+        CoupleQuizItem("Our best date energy?", listOf("Stay home in pajamas", "Dress up & go out", "Spontaneous road trip", "Try something creative")),
+        CoupleQuizItem("When I'm stressed, what helps most?", listOf("Listen & validate me", "Make me laugh hard", "Bring me comfort food", "Distract me on a call")),
+        CoupleQuizItem("Dream weekend sleep schedule?", listOf("Early sunrise walk", "Sleep past noon", "Afternoon power nap", "Late-night movie marathon")),
+        CoupleQuizItem("My love-song mood?", listOf("Soft acoustic ballad", "Upbeat pop banger", "Late-night R&B", "Throwback nostalgia")),
+        CoupleQuizItem("First thing I pack for a trip?", listOf("Headphones & charger", "Extra cozy hoodie", "Snacks for the road", "Camera / perfume"))
+    )
+
+    val TruthOrDareList = listOf(
+        TruthOrDareItem("Truth", "What's one moment this week when you wished I was right next to you?"),
+        TruthOrDareItem("Dare", "Draw a tiny doodle of how I make you feel on our Live Screen Widget right now!"),
+        TruthOrDareItem("Truth", "What was the very first thing you noticed about me?"),
+        TruthOrDareItem("Dare", "Send a 15-second voice note in chat saying 3 things you adore about me."),
+        TruthOrDareItem("Truth", "Which photo of us makes your heart melt every time?"),
+        TruthOrDareItem("Dare", "Send a Love Note promising one specific thing for our next date!"),
+        TruthOrDareItem("Truth", "What is a cute habit of mine that you hope I never change?"),
+        TruthOrDareItem("Dare", "Call your partner right now just to say one compliment and blow a kiss!"),
+        TruthOrDareItem("Truth", "What song describes our vibe together right now?"),
+        TruthOrDareItem("Dare", "Change your Mood & Vibe check-in to match how you feel about me today!")
     )
 
     fun promptForToday(shuffleStep: Int = 0): CouplePrompt {

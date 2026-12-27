@@ -54,6 +54,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +69,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.ActivityDetectionHelper
 import com.example.data.ActivityMode
 import com.example.data.CallType
@@ -101,8 +105,10 @@ fun TogetherScreen(
     onStartCall: (CallType) -> Unit,
     onUpdateLocation: (Double, Double) -> Unit,
     onClearLocation: () -> Unit,
-    onUpdateActivity: (label: String, appName: String, mode: ActivityMode) -> Unit,
+    onUpdateActivity: (label: String, appName: String, mode: ActivityMode, force: Boolean) -> Unit,
+    onUpdateNowPlaying: (title: String, artist: String, appName: String, force: Boolean) -> Unit,
     onSetAutoActivityPref: (Boolean) -> Unit,
+    onSetShareMusicPref: (Boolean) -> Unit,
     onSetShareAppNamePref: (Boolean) -> Unit,
     onToggleExcludedPackage: (String) -> Unit,
     onShowToast: (String) -> Unit,
@@ -111,15 +117,29 @@ fun TogetherScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var hasUsageAccess by remember { mutableStateOf(ActivityDetectionHelper.hasUsageAccess(context)) }
+    var hasMediaAccess by remember { mutableStateOf(ActivityDetectionHelper.hasMediaSessionAccess(context)) }
     var customStatus by remember { mutableStateOf("") }
     var showExcludedAppsDialog by remember { mutableStateOf(false) }
     var launchableApps by remember { mutableStateOf<List<InstalledAppOption>>(emptyList()) }
     var isRefreshingLocation by remember { mutableStateOf(false) }
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasUsageAccess = ActivityDetectionHelper.hasUsageAccess(context)
+                hasMediaAccess = ActivityDetectionHelper.hasMediaSessionAccess(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(Unit) {
         hasUsageAccess = ActivityDetectionHelper.hasUsageAccess(context)
+        hasMediaAccess = ActivityDetectionHelper.hasMediaSessionAccess(context)
     }
 
     fun fetchAndShareLocation() {
@@ -267,6 +287,47 @@ fun TogetherScreen(
                                             modifier = Modifier.testTag("together_video_call_button")
                                         ) {
                                             Icon(Icons.Rounded.Videocam, contentDescription = "Video call", tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                }
+
+                                if (partner?.isMusicFresh() == true) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.MusicNote,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Listening now" + (partner.nowPlayingApp?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
+                                                )
+                                                Text(
+                                                    text = buildString {
+                                                        append(partner.nowPlayingTitle.orEmpty())
+                                                        if (!partner.nowPlayingArtist.isNullOrBlank()) {
+                                                            append(" — ")
+                                                            append(partner.nowPlayingArtist)
+                                                        }
+                                                    },
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -457,7 +518,7 @@ fun TogetherScreen(
                                         TextButton(
                                             onClick = {
                                                 onSetAutoActivityPref(false)
-                                                onUpdateActivity("", "", ActivityMode.OFF)
+                                                onUpdateActivity("", "", ActivityMode.OFF, true)
                                                 if (me.locationSharingEnabled != true) {
                                                     ActivityDetectionHelper.cancelSharingNotification(context)
                                                 }
@@ -511,7 +572,7 @@ fun TogetherScreen(
                                             selected = me?.activityLabel == preset && me.activitySharingEnabled,
                                             onClick = {
                                                 onSetAutoActivityPref(false)
-                                                onUpdateActivity(preset, "", ActivityMode.MANUAL)
+                                                onUpdateActivity(preset, "", ActivityMode.MANUAL, true)
                                                 ActivityDetectionHelper.showSharingNotification(
                                                     context,
                                                     activeLocation = me?.locationSharingEnabled == true,
@@ -540,7 +601,7 @@ fun TogetherScreen(
                                             val label = customStatus.trim()
                                             if (label.isNotEmpty()) {
                                                 onSetAutoActivityPref(false)
-                                                onUpdateActivity(label, "", ActivityMode.MANUAL)
+                                                onUpdateActivity(label, "", ActivityMode.MANUAL, true)
                                                 customStatus = ""
                                             }
                                         },
@@ -553,7 +614,7 @@ fun TogetherScreen(
                         }
                     }
 
-                    // Automatic Foreground App Detection
+                    // Automatic Foreground App & Live Music Detection
                     item {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
@@ -576,15 +637,48 @@ fun TogetherScreen(
                                         tint = MaterialTheme.colorScheme.primary
                                     )
                                     Text(
-                                        "Automatic app detection",
+                                        "Auto app & live music detection",
                                         style = MaterialTheme.typography.titleMedium
                                     )
                                 }
                                 Text(
-                                    "Optional & voluntary. Uses Android Usage Access to share what category/app is open. Never reads messages, notifications, or screen contents.",
+                                    "Optional & private. Usage Access shows which app is open; Media Access reads only the active song title, artist & app name (never chat notifications or messages).",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+
+                                // Permission status badges
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50.dp),
+                                        color = if (hasUsageAccess) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainerHigh
+                                    ) {
+                                        Text(
+                                            text = if (hasUsageAccess) "✓ Usage Access ready" else "• Usage Access off",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (hasUsageAccess) MaterialTheme.colorScheme.onPrimaryContainer
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(50.dp),
+                                        color = if (hasMediaAccess) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainerHigh
+                                    ) {
+                                        Text(
+                                            text = if (hasMediaAccess) "✓ Music Access ready" else "• Music Access off",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (hasMediaAccess) MaterialTheme.colorScheme.onPrimaryContainer
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -611,15 +705,54 @@ fun TogetherScreen(
                                                     context, localPrefs.excludedPackages, localPrefs.shareAppName
                                                 )
                                                 if (detected != null) {
-                                                    onUpdateActivity(detected.label, detected.appName, ActivityMode.AUTO)
+                                                    onUpdateActivity(detected.label, detected.appName, ActivityMode.AUTO, true)
+                                                    onShowToast("Sharing: ${detected.label}")
                                                 } else {
-                                                    onShowToast("Automatic detection enabled. Open another app, then return to refresh.")
+                                                    onShowToast("Auto detection enabled! Open another app, then come back.")
                                                 }
                                             } else {
-                                                onUpdateActivity("", "", ActivityMode.OFF)
+                                                onUpdateActivity("", "", ActivityMode.OFF, true)
                                             }
                                         },
                                         modifier = Modifier.testTag("toggle_auto_activity")
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        "Share live song (Now Playing)",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Switch(
+                                        checked = localPrefs.shareMusicEnabled,
+                                        onCheckedChange = { enabled ->
+                                            hasMediaAccess = ActivityDetectionHelper.hasMediaSessionAccess(context)
+                                            if (enabled && !hasMediaAccess) {
+                                                onShowToast("Allow JustUs Now Playing access in Android Settings.")
+                                                ActivityDetectionHelper.openNotificationListenerSettings(context)
+                                                return@Switch
+                                            }
+                                            onSetShareMusicPref(enabled)
+                                            if (enabled) {
+                                                val track = ActivityDetectionHelper.getNowPlayingTrack(
+                                                    context, localPrefs.excludedPackages, localPrefs.shareAppName
+                                                )
+                                                if (track != null) {
+                                                    onUpdateNowPlaying(track.title, track.artist, track.appName, true)
+                                                    onShowToast("Sharing song: ${track.title}")
+                                                } else {
+                                                    onShowToast("Music sharing on — play a song on Spotify, YouTube Music, etc.")
+                                                }
+                                            } else {
+                                                onUpdateNowPlaying("", "", "", true)
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("toggle_share_music")
                                     )
                                 }
 
@@ -642,58 +775,83 @@ fun TogetherScreen(
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     OutlinedButton(
-                                        onClick = {
-                                            hasUsageAccess = ActivityDetectionHelper.hasUsageAccess(context)
-                                            ActivityDetectionHelper.openUsageAccessSettings(context)
-                                        },
+                                        onClick = { ActivityDetectionHelper.openUsageAccessSettings(context) },
                                         modifier = Modifier.weight(1f).testTag("open_usage_settings_button")
                                     ) {
                                         Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
+                                        Spacer(Modifier.width(4.dp))
                                         Text(
-                                            if (hasUsageAccess) "Access granted" else "Usage access",
+                                            if (hasUsageAccess) "Usage ✓" else "Usage access",
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     OutlinedButton(
-                                        onClick = {
-                                            launchableApps = ActivityDetectionHelper.queryLaunchableApps(context)
-                                            showExcludedAppsDialog = true
-                                        },
-                                        modifier = Modifier.weight(1f).testTag("exclude_apps_button")
+                                        onClick = { ActivityDetectionHelper.openNotificationListenerSettings(context) },
+                                        modifier = Modifier.weight(1f).testTag("open_media_settings_button")
                                     ) {
-                                        Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
+                                        Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
                                         Text(
-                                            "Exclude (${localPrefs.excludedPackages.size})",
+                                            if (hasMediaAccess) "Music ✓" else "Music access",
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
 
-                                if (localPrefs.autoActivityEnabled && hasUsageAccess) {
+                                OutlinedButton(
+                                    onClick = {
+                                        launchableApps = ActivityDetectionHelper.queryLaunchableApps(context)
+                                        showExcludedAppsDialog = true
+                                    },
+                                    modifier = Modifier.fillMaxWidth().testTag("exclude_apps_button")
+                                ) {
+                                    Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Excluded apps (${localPrefs.excludedPackages.size})")
+                                }
+
+                                if (hasUsageAccess || hasMediaAccess) {
                                     Button(
                                         onClick = {
-                                            val detected = ActivityDetectionHelper.getForegroundActivity(
-                                                context, localPrefs.excludedPackages, localPrefs.shareAppName
-                                            )
-                                            if (detected != null) {
-                                                onUpdateActivity(detected.label, detected.appName, ActivityMode.AUTO)
-                                                onShowToast("Updated: ${detected.label}")
-                                            } else {
-                                                onShowToast("No recent non-excluded app detected.")
+                                            hasUsageAccess = ActivityDetectionHelper.hasUsageAccess(context)
+                                            hasMediaAccess = ActivityDetectionHelper.hasMediaSessionAccess(context)
+                                            var updatedAny = false
+                                            if (localPrefs.shareMusicEnabled && hasMediaAccess) {
+                                                val track = ActivityDetectionHelper.getNowPlayingTrack(
+                                                    context, localPrefs.excludedPackages, localPrefs.shareAppName
+                                                )
+                                                if (track != null) {
+                                                    onUpdateNowPlaying(track.title, track.artist, track.appName, true)
+                                                    onShowToast("Now Playing: ${track.title}")
+                                                    updatedAny = true
+                                                } else {
+                                                    onUpdateNowPlaying("", "", "", true)
+                                                }
+                                            }
+                                            if (localPrefs.autoActivityEnabled && hasUsageAccess) {
+                                                val detected = ActivityDetectionHelper.getForegroundActivity(
+                                                    context, localPrefs.excludedPackages, localPrefs.shareAppName
+                                                )
+                                                if (detected != null) {
+                                                    onUpdateActivity(detected.label, detected.appName, ActivityMode.AUTO, true)
+                                                    if (!updatedAny) onShowToast("Updated: ${detected.label}")
+                                                    updatedAny = true
+                                                }
+                                            }
+                                            if (!updatedAny) {
+                                                onShowToast("Turn on a toggle above or open an app/song first.")
                                             }
                                         },
                                         modifier = Modifier.fillMaxWidth().testTag("refresh_activity_button")
                                     ) {
                                         Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Detect & share latest app")
+                                        Text("Detect & refresh now")
                                     }
                                 }
                             }

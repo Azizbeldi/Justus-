@@ -105,6 +105,10 @@ service cloud.firestore {
         (!('activityAppName' in data) || (data.activityAppName is string && data.activityAppName.size() <= 60)) &&
         data.activityMode in ['OFF', 'MANUAL', 'AUTO'] &&
         (!('activityUpdatedAt' in data) || isTimestampValid(data.activityUpdatedAt)) &&
+        (!('nowPlayingTitle' in data) || (data.nowPlayingTitle is string && data.nowPlayingTitle.size() <= 100)) &&
+        (!('nowPlayingArtist' in data) || (data.nowPlayingArtist is string && data.nowPlayingArtist.size() <= 100)) &&
+        (!('nowPlayingApp' in data) || (data.nowPlayingApp is string && data.nowPlayingApp.size() <= 60)) &&
+        (!('nowPlayingUpdatedAt' in data) || isTimestampValid(data.nowPlayingUpdatedAt)) &&
         isTimestampValid(data.updatedAt);
     }
 
@@ -223,6 +227,40 @@ service cloud.firestore {
         isTimestampValid(data.updatedAt);
     }
 
+    function isValidDoodle(data, coupleId) {
+      return data.coupleId == coupleId &&
+        data.authorUid is string && isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+        isValidMemberUids(data.memberUids) &&
+        data.authorUid in data.memberUids &&
+        (!('imageBase64' in data) || (data.imageBase64 is string && data.imageBase64.size() <= 600000)) &&
+        (!('noteText' in data) || (data.noteText is string && data.noteText.size() <= 140)) &&
+        (!('bgHex' in data) || (data.bgHex is string && data.bgHex.size() <= 12)) &&
+        isTimestampValid(data.createdAt) &&
+        isTimestampValid(data.updatedAt);
+    }
+
+    function isValidGame(data, coupleId) {
+      return data.coupleId == coupleId &&
+        data.creatorUid is string && isValidId(data.creatorUid) &&
+        isValidMemberUids(data.memberUids) &&
+        data.creatorUid in data.memberUids &&
+        data.gameType in ['TIC_TAC_TOE', 'WOULD_YOU_RATHER', 'QUIZ'] &&
+        data.status in ['ACTIVE', 'FINISHED'] &&
+        (!('boardState' in data) || (data.boardState is string && data.boardState.size() <= 32)) &&
+        (!('turnUid' in data) || isValidId(data.turnUid)) &&
+        (!('winnerUid' in data) || (data.winnerUid is string && data.winnerUid.size() <= 128)) &&
+        data.promptIndex is int && data.promptIndex >= 0 && data.promptIndex <= 1000 &&
+        (!('pickCreator' in data) || (data.pickCreator is string && data.pickCreator.size() <= 200)) &&
+        (!('pickPartner' in data) || (data.pickPartner is string && data.pickPartner.size() <= 200)) &&
+        data.round is int && data.round >= 1 && data.round <= 10000 &&
+        data.creatorWins is int && data.creatorWins >= 0 && data.creatorWins <= 10000 &&
+        data.partnerWins is int && data.partnerWins >= 0 && data.partnerWins <= 10000 &&
+        (!('lastMoveByUid' in data) || isValidId(data.lastMoveByUid)) &&
+        isTimestampValid(data.createdAt) &&
+        isTimestampValid(data.updatedAt);
+    }
+
     // Helper verifying partner is expanding memberUids cleanly inside a couple space
     function isValidMemberSync(existingData, incomingData, coupleId) {
       let coupleAfter = getAfter(/databases/$(database)/documents/couples/$(coupleId)).data;
@@ -308,7 +346,7 @@ service cloud.firestore {
           isValidId(memberUid) &&
           request.auth.uid == memberUid &&
           incoming().keys().hasAll(['userId', 'coupleId', 'memberUids', 'displayName', 'typing', 'locationSharingEnabled', 'activitySharingEnabled', 'activityMode', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'coupleId', 'memberUids', 'displayName', 'avatarBase64', 'typing', 'moodEmoji', 'moodLabel', 'moodUpdatedAt', 'locationSharingEnabled', 'latitude', 'longitude', 'locationUpdatedAt', 'activitySharingEnabled', 'activityLabel', 'activityAppName', 'activityMode', 'activityUpdatedAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'coupleId', 'memberUids', 'displayName', 'avatarBase64', 'typing', 'moodEmoji', 'moodLabel', 'moodUpdatedAt', 'locationSharingEnabled', 'latitude', 'longitude', 'locationUpdatedAt', 'activitySharingEnabled', 'activityLabel', 'activityAppName', 'activityMode', 'activityUpdatedAt', 'nowPlayingTitle', 'nowPlayingArtist', 'nowPlayingApp', 'nowPlayingUpdatedAt', 'updatedAt']) &&
           isValidMemberDoc(incoming(), coupleId, memberUid) &&
           request.auth.uid in getAfter(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids &&
           incoming().memberUids.hasAll(getAfter(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids) &&
@@ -320,9 +358,9 @@ service cloud.firestore {
           isValidMemberDoc(incoming(), coupleId, memberUid) &&
           incoming().userId == existing().userId &&
           incoming().coupleId == existing().coupleId && (
-            // Action 1: Member edits their own profile, mood, typing, location, or activity
+            // Action 1: Member edits their own profile, mood, typing, location, activity, or music
             (request.auth.uid == memberUid &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarBase64', 'typing', 'moodEmoji', 'moodLabel', 'moodUpdatedAt', 'locationSharingEnabled', 'latitude', 'longitude', 'locationUpdatedAt', 'activitySharingEnabled', 'activityLabel', 'activityAppName', 'activityMode', 'activityUpdatedAt', 'memberUids', 'updatedAt']) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarBase64', 'typing', 'moodEmoji', 'moodLabel', 'moodUpdatedAt', 'locationSharingEnabled', 'latitude', 'longitude', 'locationUpdatedAt', 'activitySharingEnabled', 'activityLabel', 'activityAppName', 'activityMode', 'activityUpdatedAt', 'nowPlayingTitle', 'nowPlayingArtist', 'nowPlayingApp', 'nowPlayingUpdatedAt', 'memberUids', 'updatedAt']) &&
               (incoming().memberUids == existing().memberUids || isValidMemberSync(existing(), incoming(), coupleId))) ||
             // Action 2: Partner syncs memberUids atomically while joining the couple space
             (request.auth.uid != memberUid &&
@@ -543,6 +581,61 @@ service cloud.firestore {
           );
 
         allow delete: if isSignedIn() && isValidId(coupleId) && isValidId(promptId) && request.auth.uid == existing().authorUid;
+      }
+
+      // --- 10. Shared Lock-Screen / Home-Screen Doodles & Notes ---
+      match /doodles/{doodleId} {
+        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(doodleId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(coupleId) &&
+          isValidId(doodleId) &&
+          incoming().keys().hasAll(['coupleId', 'authorUid', 'authorName', 'memberUids', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['coupleId', 'authorUid', 'authorName', 'memberUids', 'imageBase64', 'noteText', 'bgHex', 'createdAt', 'updatedAt']) &&
+          incoming().authorUid == request.auth.uid &&
+          isValidDoodle(incoming(), coupleId) &&
+          isCoupleMember(coupleId) &&
+          incoming().memberUids.hasAll(get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids) &&
+          get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids.hasAll(incoming().memberUids);
+
+        allow update: if isSignedIn() &&
+          isValidId(coupleId) &&
+          isValidId(doodleId) &&
+          isValidDoodle(incoming(), coupleId) &&
+          incoming().coupleId == existing().coupleId &&
+          request.auth.uid in existing().memberUids &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['authorUid', 'authorName', 'imageBase64', 'noteText', 'bgHex', 'memberUids', 'createdAt', 'updatedAt']) &&
+          incoming().authorUid == request.auth.uid;
+
+        allow delete: if isSignedIn() && isValidId(coupleId) && isValidId(doodleId) && request.auth.uid in existing().memberUids;
+      }
+
+      // --- 11. Real-Time Couple Mini-Games ---
+      match /games/{gameId} {
+        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(gameId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(coupleId) &&
+          isValidId(gameId) &&
+          incoming().keys().hasAll(['coupleId', 'creatorUid', 'memberUids', 'gameType', 'status', 'promptIndex', 'round', 'creatorWins', 'partnerWins', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['coupleId', 'creatorUid', 'memberUids', 'gameType', 'status', 'boardState', 'turnUid', 'winnerUid', 'promptIndex', 'pickCreator', 'pickPartner', 'round', 'creatorWins', 'partnerWins', 'lastMoveByUid', 'createdAt', 'updatedAt']) &&
+          incoming().creatorUid == request.auth.uid &&
+          isValidGame(incoming(), coupleId) &&
+          isCoupleMember(coupleId) &&
+          incoming().memberUids.hasAll(get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids) &&
+          get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids.hasAll(incoming().memberUids);
+
+        allow update: if isSignedIn() &&
+          isValidId(coupleId) &&
+          isValidId(gameId) &&
+          isValidGame(incoming(), coupleId) &&
+          incoming().coupleId == existing().coupleId &&
+          request.auth.uid in existing().memberUids &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['creatorUid', 'status', 'boardState', 'turnUid', 'winnerUid', 'promptIndex', 'pickCreator', 'pickPartner', 'round', 'creatorWins', 'partnerWins', 'lastMoveByUid', 'memberUids', 'createdAt', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(coupleId) && isValidId(gameId) && request.auth.uid in existing().memberUids;
       }
     }
 

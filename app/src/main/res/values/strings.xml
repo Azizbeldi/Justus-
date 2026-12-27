@@ -21,4 +21,10 @@
     <string name="empty_dates_subtitle">Add your anniversary, next visit, or a date to look forward to.</string>
     <string name="notification_channel_sharing">Together Sharing</string>
     <string name="notification_channel_calls">Private Calls</string>
+    <string name="music_listener_label">JustUs Now Playing Music</string>
+    <string name="widget_name">JustUs Live Note</string>
+    <string name="widget_description">See and draw live notes with your partner right on your home or lock screen.</string>
+    <string name="widget_default_header">JustUs ♥</string>
+    <string name="widget_default_note">Tap to draw or leave a note on each other\'s screen!</string>
+    <string name="widget_doodle_content_desc">Shared partner drawing on widget</string>
 </resources>

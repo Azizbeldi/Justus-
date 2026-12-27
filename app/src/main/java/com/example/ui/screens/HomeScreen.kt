@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LocationOn
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -114,6 +116,8 @@ fun HomeScreen(
     onSavePromptToMemory: (title: String, caption: String) -> Unit,
     onSendDateIdeaToChat: (DateNightIdea) -> Unit,
     onNavigateToTab: (String) -> Unit,
+    onOpenDoodle: () -> Unit = {},
+    onOpenGames: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val myName = profile?.displayName?.ifBlank { "You" } ?: "You"
@@ -664,10 +668,11 @@ fun HomeScreen(
                         }
                     }
 
-                    // Partner Live Status card
+                    // Partner Live Status & Music card
                     item {
                         val locFresh = partner?.isLocationFresh() == true
                         val actFresh = partner?.isActivityFresh() == true
+                        val musicFresh = partner?.isMusicFresh() == true
                         val meLat = me?.latitude
                         val meLon = me?.longitude
                         val pLat = partner?.latitude
@@ -682,43 +687,64 @@ fun HomeScreen(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                             )
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(18.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primaryContainer),
-                                    contentAlignment = Alignment.Center
+                            Column(modifier = Modifier.fillMaxWidth().padding(18.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = if (actFresh) Icons.Rounded.MusicNote else Icons.Rounded.LocationOn,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (partner != null) "$partnerDisplayName's Live Status" else "Together Status",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    val statusLine = when {
-                                        actFresh -> partner?.activityLabel.orEmpty()
-                                        locFresh && me?.isLocationFresh() == true &&
-                                            meLat != null && meLon != null && pLat != null && pLon != null -> {
-                                            MediaUtils.formatDistance(MediaUtils.distanceKm(meLat, meLon, pLat, pLon))
-                                        }
-                                        locFresh -> "Live location active"
-                                        partner != null -> "Sharing is currently paused"
-                                        else -> "Share live location & what you're doing"
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (musicFresh || actFresh) Icons.Rounded.MusicNote else Icons.Rounded.LocationOn,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
                                     }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (partner != null) "$partnerDisplayName's Live Status" else "Together Status",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        val statusLine = when {
+                                            musicFresh -> buildString {
+                                                append("🎵 ")
+                                                append(partner?.nowPlayingTitle.orEmpty())
+                                                if (!partner?.nowPlayingArtist.isNullOrBlank()) {
+                                                    append(" · ")
+                                                    append(partner?.nowPlayingArtist.orEmpty())
+                                                }
+                                            }
+                                            actFresh -> partner?.activityLabel.orEmpty()
+                                            locFresh && me?.isLocationFresh() == true &&
+                                                meLat != null && meLon != null && pLat != null && pLon != null -> {
+                                                MediaUtils.formatDistance(MediaUtils.distanceKm(meLat, meLon, pLat, pLon))
+                                            }
+                                            locFresh -> "Live location active"
+                                            partner != null -> "Sharing is currently paused"
+                                            else -> "Share live location, apps & music"
+                                        }
+                                        Text(
+                                            text = statusLine,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (musicFresh) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (musicFresh && actFresh && !partner?.activityLabel.isNullOrBlank()) {
+                                    Spacer(Modifier.height(6.dp))
                                     Text(
-                                        text = statusLine,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        text = "Also: ${partner?.activityLabel}",
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -728,9 +754,33 @@ fun HomeScreen(
                         }
                     }
 
-                    // 2x2 Quick Feature Tiles
+                    // Quick Feature Tiles (Doodle Widget, Couple Games, Chat, Memories)
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = "Play & create together",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                FeatureTile(
+                                    title = "Screen Doodle",
+                                    subtitle = "Draw on widget",
+                                    icon = Icons.Rounded.Draw,
+                                    onClick = onOpenDoodle,
+                                    modifier = Modifier.weight(1f).testTag("tile_doodle")
+                                )
+                                FeatureTile(
+                                    title = "Couple Games",
+                                    subtitle = "Tic-Tac-Toe & Quiz",
+                                    icon = Icons.Rounded.SportsEsports,
+                                    onClick = onOpenGames,
+                                    modifier = Modifier.weight(1f).testTag("tile_games")
+                                )
+                            }
                             Text(
                                 text = "Quick actions",
                                 style = MaterialTheme.typography.titleMedium,

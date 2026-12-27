@@ -30,6 +30,11 @@ data class LocalPrefs(
     val turnCredential: String = "",
     val autoActivityEnabled: Boolean = false,
     val shareAppName: Boolean = true,
+    val shareMusicEnabled: Boolean = false,
+    val ringtoneStyle: RingtoneStyle = RingtoneStyle.STARLIGHT,
+    val notifSoundStyle: NotifSoundStyle = NotifSoundStyle.BLOOM,
+    val notificationsEnabled: Boolean = true,
+    val vibrationEnabled: Boolean = true,
     val excludedPackages: Set<String> = emptySet(),
     val lastCoupleId: String? = null
 )
@@ -50,6 +55,11 @@ class ThemePreferences(context: Context) {
         val TURN_CREDENTIAL = stringPreferencesKey("turn_credential")
         val AUTO_ACTIVITY_ENABLED = booleanPreferencesKey("auto_activity_enabled")
         val SHARE_APP_NAME = booleanPreferencesKey("share_app_name")
+        val SHARE_MUSIC_ENABLED = booleanPreferencesKey("share_music_enabled")
+        val RINGTONE_STYLE = stringPreferencesKey("ringtone_style")
+        val NOTIF_SOUND_STYLE = stringPreferencesKey("notif_sound_style")
+        val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val VIBRATION_ENABLED = booleanPreferencesKey("vibration_enabled")
         val EXCLUDED_PACKAGES = stringSetPreferencesKey("excluded_packages")
         val LAST_COUPLE_ID = stringPreferencesKey("last_couple_id")
     }
@@ -69,6 +79,11 @@ class ThemePreferences(context: Context) {
             turnCredential = prefs[Keys.TURN_CREDENTIAL] ?: "",
             autoActivityEnabled = prefs[Keys.AUTO_ACTIVITY_ENABLED] ?: false,
             shareAppName = prefs[Keys.SHARE_APP_NAME] ?: true,
+            shareMusicEnabled = prefs[Keys.SHARE_MUSIC_ENABLED] ?: false,
+            ringtoneStyle = RingtoneStyle.fromRaw(prefs[Keys.RINGTONE_STYLE]),
+            notifSoundStyle = NotifSoundStyle.fromRaw(prefs[Keys.NOTIF_SOUND_STYLE]),
+            notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
+            vibrationEnabled = prefs[Keys.VIBRATION_ENABLED] ?: true,
             excludedPackages = prefs[Keys.EXCLUDED_PACKAGES] ?: emptySet(),
             lastCoupleId = prefs[Keys.LAST_COUPLE_ID]
         )
@@ -118,6 +133,26 @@ class ThemePreferences(context: Context) {
         appContext.justUsDataStore.edit { it[Keys.SHARE_APP_NAME] = enabled }
     }
 
+    suspend fun setShareMusicEnabled(enabled: Boolean) {
+        appContext.justUsDataStore.edit { it[Keys.SHARE_MUSIC_ENABLED] = enabled }
+    }
+
+    suspend fun setRingtoneStyle(style: RingtoneStyle) {
+        appContext.justUsDataStore.edit { it[Keys.RINGTONE_STYLE] = style.name }
+    }
+
+    suspend fun setNotifSoundStyle(style: NotifSoundStyle) {
+        appContext.justUsDataStore.edit { it[Keys.NOTIF_SOUND_STYLE] = style.name }
+    }
+
+    suspend fun setNotificationsEnabled(enabled: Boolean) {
+        appContext.justUsDataStore.edit { it[Keys.NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setVibrationEnabled(enabled: Boolean) {
+        appContext.justUsDataStore.edit { it[Keys.VIBRATION_ENABLED] = enabled }
+    }
+
     suspend fun toggleExcludedPackage(packageName: String) {
         appContext.justUsDataStore.edit { prefs ->
             val current = prefs[Keys.EXCLUDED_PACKAGES] ?: emptySet()
@@ -132,6 +167,7 @@ class ThemePreferences(context: Context) {
     suspend fun clearSharingPreferencesOnSignOut() {
         appContext.justUsDataStore.edit { prefs ->
             prefs[Keys.AUTO_ACTIVITY_ENABLED] = false
+            prefs[Keys.SHARE_MUSIC_ENABLED] = false
         }
     }
 }

@@ -470,3 +470,87 @@ test("WebRTC call signaling, ICE candidates, screen sharing, and terminal lock e
     })
   );
 });
+
+test("Now playing music, shared doodles widget, and real-time mini-games enforced", async () => {
+  await seedPairedCouple();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  // Now playing music metadata on member
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("members").doc(ALICE_UID).update({
+      nowPlayingTitle: "Lover",
+      nowPlayingArtist: "Taylor Swift",
+      nowPlayingApp: "Spotify",
+      nowPlayingUpdatedAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("members").doc(ALICE_UID).update({
+      nowPlayingTitle: "Spoofed",
+      updatedAt: now,
+    })
+  );
+
+  // Shared doodle widget canvas create, update by partner, block Eve
+  const doodleRef = aliceDb.collection("couples").doc(COUPLE_ID).collection("doodles").doc("latest");
+  await assertSucceeds(
+    doodleRef.set({
+      coupleId: COUPLE_ID,
+      authorUid: ALICE_UID,
+      authorName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      imageBase64: "iVBORw0KGgo=",
+      noteText: "Miss you!",
+      bgHex: "#FFF0F5",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("doodles").doc("latest").update({
+      authorUid: BOB_UID,
+      authorName: "Bob",
+      noteText: "Miss you too ♥",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("doodles").doc("latest").get()
+  );
+
+  // Real-time mini-games create, move update, block Eve
+  const gameRef = aliceDb.collection("couples").doc(COUPLE_ID).collection("games").doc("tic_tac_toe");
+  await assertSucceeds(
+    gameRef.set({
+      coupleId: COUPLE_ID,
+      creatorUid: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      gameType: "TIC_TAC_TOE",
+      status: "ACTIVE",
+      boardState: "_________",
+      turnUid: ALICE_UID,
+      promptIndex: 0,
+      round: 1,
+      creatorWins: 0,
+      partnerWins: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("games").doc("tic_tac_toe").update({
+      boardState: "X___O____",
+      turnUid: ALICE_UID,
+      lastMoveByUid: BOB_UID,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("games").doc("tic_tac_toe").get()
+  );
+});
+

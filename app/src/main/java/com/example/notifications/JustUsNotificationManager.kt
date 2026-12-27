@@ -1,0 +1,274 @@
+package com.example.notifications
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.audio.JustUsSoundManager
+import com.example.data.CallType
+import com.example.data.LocalPrefs
+import com.example.data.NotifSoundStyle
+import com.example.data.RingtoneStyle
+
+/**
+ * Unified, sound-aware notification engine for JustUs.
+ * Uses versioned channel IDs per chosen sound so changing ringtone or chime
+ * in settings immediately takes effect on Android 8–16+.
+ */
+object JustUsNotificationManager {
+
+    const val EXTRA_OPEN_TAB = "extra_open_tab"
+    const val EXTRA_OPEN_SCREEN = "extra_open_screen"
+    const val SCREEN_DOODLE = "doodle"
+    const val SCREEN_GAMES = "games"
+
+    private const val ID_INCOMING_CALL = 5101
+    private const val ID_CHAT = 5201
+    private const val ID_TOUCH = 5301
+    private const val ID_DOODLE = 5401
+    private const val ID_GAME = 5501
+    private const val ID_TEST = 5601
+
+    private fun callChannelId(style: RingtoneStyle) = "justus_incoming_calls_${style.name.lowercase()}"
+    private fun chatChannelId(style: NotifSoundStyle) = "justus_messages_${style.name.lowercase()}"
+    private fun touchChannelId(style: NotifSoundStyle) = "justus_touches_${style.name.lowercase()}"
+    private fun doodleChannelId(style: NotifSoundStyle) = "justus_doodles_${style.name.lowercase()}"
+    private fun gameChannelId(style: NotifSoundStyle) = "justus_games_${style.name.lowercase()}"
+
+    fun areNotificationsAllowed(context: Context): Boolean {
+        val osEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        if (!osEnabled) return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    fun ensureChannels(context: Context, prefs: LocalPrefs) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        val ringAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        val msgAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
+        val ringId = callChannelId(prefs.ringtoneStyle)
+        nm.createNotificationChannel(
+            NotificationChannel(
+                ringId,
+                "Incoming Calls (${prefs.ringtoneStyle.label})",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Heads-up alerts for incoming JustUs audio and video calls"
+                setSound(JustUsSoundManager.ringtoneUri(context, prefs.ringtoneStyle), ringAttrs)
+                enableVibration(prefs.vibrationEnabled)
+                vibrationPattern = longArrayOf(0, 500, 350, 200, 900)
+                lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+            }
+        )
+
+        val msgUri = JustUsSoundManager.notifSoundUri(context, prefs.notifSoundStyle)
+        listOf(
+            Triple(chatChannelId(prefs.notifSoundStyle), "Messages & Love Notes (${prefs.notifSoundStyle.label})", "Private partner messages and photos"),
+            Triple(touchChannelId(prefs.notifSoundStyle), "Love Touches (${prefs.notifSoundStyle.label})", "Quick romantic nudges and moods"),
+            Triple(doodleChannelId(prefs.notifSoundStyle), "Doodles & Widget Notes (${prefs.notifSoundStyle.label})", "Drawings and notes sent to your screen"),
+            Triple(gameChannelId(prefs.notifSoundStyle), "Couple Games (${prefs.notifSoundStyle.label})", "Turn updates and match reveals")
+        ).forEach { (id, name, desc) ->
+            nm.createNotificationChannel(
+                NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = desc
+                    setSound(msgUri, msgAttrs)
+                    enableVibration(prefs.vibrationEnabled)
+                    if (prefs.vibrationEnabled) {
+                        vibrationPattern = longArrayOf(0, 120, 80, 120)
+                    }
+                }
+            )
+        }
+    }
+
+    fun showIncomingCallNotification(
+        context: Context,
+        partnerName: String,
+        callType: CallType,
+        prefs: LocalPrefs
+    ) {
+        if (!prefs.notificationsEnabled || !areNotificationsAllowed(context)) return
+        ensureChannels(context, prefs)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val openIntent = buildLaunchPendingIntent(context, requestCode = 11, openTab = "Home")
+        val typeText = if (callType == CallType.VIDEO) "Incoming video call" else "Incoming voice call"
+        val notification = NotificationCompat.Builder(context, callChannelId(prefs.ringtoneStyle))
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(partnerName)
+            .setContentText("$typeText on JustUs ♥")
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setOngoing(true)
+            .setContentIntent(openIntent)
+            .setFullScreenIntent(openIntent, true)
+            .setSound(JustUsSoundManager.ringtoneUri(context, prefs.ringtoneStyle))
+            .build()
+        runCatching { nm.notify(ID_INCOMING_CALL, notification) }
+    }
+
+    fun cancelIncomingCallNotification(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.cancel(ID_INCOMING_CALL)
+    }
+
+    fun showMessageNotification(
+        context: Context,
+        partnerName: String,
+        preview: String,
+        isLoveNote: Boolean,
+        prefs: LocalPrefs
+    ) {
+        if (!prefs.notificationsEnabled || !areNotificationsAllowed(context)) return
+        ensureChannels(context, prefs)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val title = if (isLoveNote) "💌 Love Note from $partnerName" else partnerName
+        val soundStyle = if (isLoveNote) NotifSoundStyle.SPARKLE else prefs.notifSoundStyle
+        val openIntent = buildLaunchPendingIntent(context, requestCode = 21, openTab = "Chat")
+        val notification = NotificationCompat.Builder(context, chatChannelId(prefs.notifSoundStyle))
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(preview.ifBlank { "Sent you a message" })
+            .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .setSound(JustUsSoundManager.notifSoundUri(context, soundStyle))
+            .build()
+        runCatching { nm.notify(ID_CHAT, notification) }
+        if (prefs.vibrationEnabled) JustUsSoundManager.pulseShortVibration(context)
+    }
+
+    fun showTouchNotification(
+        context: Context,
+        partnerName: String,
+        emoji: String,
+        label: String,
+        prefs: LocalPrefs
+    ) {
+        if (!prefs.notificationsEnabled || !areNotificationsAllowed(context)) return
+        ensureChannels(context, prefs)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val openIntent = buildLaunchPendingIntent(context, requestCode = 31, openTab = "Home")
+        val notification = NotificationCompat.Builder(context, touchChannelId(prefs.notifSoundStyle))
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("$emoji $partnerName")
+            .setContentText(label)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .build()
+        runCatching { nm.notify(ID_TOUCH, notification) }
+        if (prefs.vibrationEnabled) JustUsSoundManager.pulseShortVibration(context)
+    }
+
+    fun showDoodleNotification(
+        context: Context,
+        partnerName: String,
+        noteText: String?,
+        prefs: LocalPrefs
+    ) {
+        if (!prefs.notificationsEnabled || !areNotificationsAllowed(context)) return
+        ensureChannels(context, prefs)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val openIntent = buildLaunchPendingIntent(context, requestCode = 41, openScreen = SCREEN_DOODLE)
+        val body = if (!noteText.isNullOrBlank()) "\"$noteText\" — Tap to see & draw back!" else "Sent a fresh drawing to your widget!"
+        val notification = NotificationCompat.Builder(context, doodleChannelId(prefs.notifSoundStyle))
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("🎨 $partnerName drew on your screen")
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .build()
+        runCatching { nm.notify(ID_DOODLE, notification) }
+        if (prefs.vibrationEnabled) JustUsSoundManager.pulseShortVibration(context)
+    }
+
+    fun showGameNotification(
+        context: Context,
+        partnerName: String,
+        message: String,
+        prefs: LocalPrefs
+    ) {
+        if (!prefs.notificationsEnabled || !areNotificationsAllowed(context)) return
+        ensureChannels(context, prefs)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val openIntent = buildLaunchPendingIntent(context, requestCode = 51, openScreen = SCREEN_GAMES)
+        val notification = NotificationCompat.Builder(context, gameChannelId(prefs.notifSoundStyle))
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("🎮 $partnerName · Couple Games")
+            .setContentText(message)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .build()
+        runCatching { nm.notify(ID_GAME, notification) }
+        if (prefs.vibrationEnabled) JustUsSoundManager.pulseShortVibration(context)
+    }
+
+    fun showTestNotification(context: Context, prefs: LocalPrefs): Boolean {
+        if (!areNotificationsAllowed(context)) return false
+        ensureChannels(context, prefs)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        val openIntent = buildLaunchPendingIntent(context, requestCode = 61, openTab = "Us")
+        val notification = NotificationCompat.Builder(context, chatChannelId(prefs.notifSoundStyle))
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("JustUs ♥ Notifications work!")
+            .setContentText("Using ${prefs.notifSoundStyle.label} chime & ${prefs.ringtoneStyle.label} ringtone.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .setSound(JustUsSoundManager.notifSoundUri(context, prefs.notifSoundStyle))
+            .build()
+        runCatching { nm.notify(ID_TEST, notification) }
+        JustUsSoundManager.previewNotificationSound(context, prefs.notifSoundStyle)
+        if (prefs.vibrationEnabled) JustUsSoundManager.pulseShortVibration(context)
+        return true
+    }
+
+    private fun buildLaunchPendingIntent(
+        context: Context,
+        requestCode: Int,
+        openTab: String? = null,
+        openScreen: String? = null
+    ): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (openTab != null) putExtra(EXTRA_OPEN_TAB, openTab)
+            if (openScreen != null) putExtra(EXTRA_OPEN_SCREEN, openScreen)
+        }
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+}

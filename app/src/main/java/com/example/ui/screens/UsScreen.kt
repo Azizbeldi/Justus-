@@ -1,9 +1,13 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,14 +40,17 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SettingsEthernet
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,6 +70,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,12 +87,19 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.audio.JustUsSoundManager
 import com.example.data.CoupleMember
 import com.example.data.CoupleSpace
 import com.example.data.LocalPrefs
 import com.example.data.MediaUtils
+import com.example.data.NotifSoundStyle
+import com.example.data.RingtoneStyle
 import com.example.data.UserProfile
+import com.example.notifications.JustUsNotificationManager
 import com.example.ui.components.InviteCodeDisplayCard
 import com.example.ui.components.PartnerAvatar
 import com.example.ui.components.RomanticGlowBackground
@@ -92,6 +107,7 @@ import com.example.ui.theme.AppThemePalette
 import com.example.ui.theme.ChatBackgroundPattern
 import com.example.ui.theme.ChatBubbleStyle
 import com.example.ui.theme.ThemeMode
+import com.example.widget.JustUsDoodleWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -116,6 +132,11 @@ fun UsScreen(
     onSetPartnerNickname: (String) -> Unit,
     onSetAutoSaveCallMoments: (Boolean) -> Unit,
     onSetAutoSaveChatMoments: (Boolean) -> Unit,
+    onSetRingtoneStyle: (RingtoneStyle) -> Unit,
+    onSetNotifSoundStyle: (NotifSoundStyle) -> Unit,
+    onSetNotificationsEnabled: (Boolean) -> Unit,
+    onSetVibrationEnabled: (Boolean) -> Unit,
+    onOpenDoodle: () -> Unit,
     onSetTurnConfig: (url: String, username: String, credential: String) -> Unit,
     onSignOut: () -> Unit,
     onShowToast: (String) -> Unit,
@@ -123,6 +144,33 @@ fun UsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var notifAllowed by remember { mutableStateOf(JustUsNotificationManager.areNotificationsAllowed(context)) }
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notifAllowed = JustUsNotificationManager.areNotificationsAllowed(context)
+        if (granted || notifAllowed) {
+            JustUsNotificationManager.ensureChannels(context, localPrefs)
+            onShowToast("Notifications enabled!")
+        } else {
+            onShowToast("Notifications blocked — open Android Settings to enable them.")
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notifAllowed = JustUsNotificationManager.areNotificationsAllowed(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            JustUsSoundManager.stopPlayback()
+        }
+    }
 
     var inviteInput by remember { mutableStateOf("") }
     var showEditNameDialog by remember { mutableStateOf(false) }
@@ -617,6 +665,189 @@ fun UsScreen(
                                     if (localPrefs.turnServerUrl.isBlank()) "Configure optional TURN relay"
                                     else "TURN relay configured ✓"
                                 )
+                            }
+                        }
+                    }
+                }
+
+                // Notifications, Ringtones & Widget Card
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Text("Sounds & notifications", style = MaterialTheme.typography.titleMedium)
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(50.dp),
+                                    color = if (notifAllowed) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.errorContainer
+                                ) {
+                                    Text(
+                                        text = if (notifAllowed) "Allowed" else "Blocked",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (notifAllowed) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            if (!notifAllowed) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else {
+                                            runCatching {
+                                                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                }
+                                                context.startActivity(intent)
+                                            }.onFailure {
+                                                runCatching {
+                                                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                        data = Uri.fromParts("package", context.packageName, null)
+                                                    }
+                                                    context.startActivity(intent)
+                                                }
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().testTag("allow_notifications_button")
+                                ) {
+                                    Text("Allow notifications")
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Partner alerts", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "Calls, chat messages, Love Touches, doodles & game turns.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = localPrefs.notificationsEnabled,
+                                    onCheckedChange = onSetNotificationsEnabled,
+                                    modifier = Modifier.testTag("toggle_notifications")
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Vibration", style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = localPrefs.vibrationEnabled,
+                                    onCheckedChange = onSetVibrationEnabled,
+                                    modifier = Modifier.testTag("toggle_vibration")
+                                )
+                            }
+
+                            Text("Call ringtone (tap to preview)", style = MaterialTheme.typography.labelLarge)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                RingtoneStyle.entries.forEach { style ->
+                                    FilterChip(
+                                        selected = localPrefs.ringtoneStyle == style,
+                                        onClick = {
+                                            onSetRingtoneStyle(style)
+                                            JustUsSoundManager.previewRingtone(context, style)
+                                        },
+                                        label = { Text(style.label) },
+                                        modifier = Modifier.testTag("ringtone_${style.name.lowercase()}")
+                                    )
+                                }
+                            }
+
+                            Text("Message & alert chime (tap to preview)", style = MaterialTheme.typography.labelLarge)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                NotifSoundStyle.entries.forEach { style ->
+                                    FilterChip(
+                                        selected = localPrefs.notifSoundStyle == style,
+                                        onClick = {
+                                            onSetNotifSoundStyle(style)
+                                            JustUsSoundManager.previewNotificationSound(context, style)
+                                        },
+                                        label = { Text(style.label) },
+                                        modifier = Modifier.testTag("chime_${style.name.lowercase()}")
+                                    )
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    notifAllowed = JustUsNotificationManager.areNotificationsAllowed(context)
+                                    val sent = JustUsNotificationManager.showTestNotification(context, localPrefs)
+                                    onShowToast(
+                                        if (sent) "Test notification sent!"
+                                        else "Enable notifications above to receive alerts."
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("test_notification_button")
+                            ) {
+                                Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Send test notification")
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onOpenDoodle,
+                                    modifier = Modifier.weight(1f).testTag("us_open_doodle_button")
+                                ) {
+                                    Icon(Icons.Rounded.Draw, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Draw note")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val ok = JustUsDoodleWidgetProvider.requestPinWidget(context)
+                                        onShowToast(
+                                            if (ok) "Add JustUs Live Note to your home or lock screen!"
+                                            else "Long-press your home or lock screen to add JustUs Live Note."
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f).testTag("us_pin_widget_button")
+                                ) {
+                                    Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Pin widget")
+                                }
                             }
                         }
                     }
