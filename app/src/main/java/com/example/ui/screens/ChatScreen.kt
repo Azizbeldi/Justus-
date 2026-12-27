@@ -7,11 +7,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,19 +33,25 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DoneAll
-import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -71,15 +78,18 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.data.CallType
 import com.example.data.ChatMessage
 import com.example.data.CoupleMember
 import com.example.data.CoupleSpace
+import com.example.data.LocalPrefs
 import com.example.data.MediaUtils
 import com.example.data.MessageType
 import com.example.data.VoiceNotePlayer
@@ -89,6 +99,7 @@ import com.example.ui.components.PairingRequiredCard
 import com.example.ui.components.PartnerAvatar
 import com.example.ui.components.RomanticGlowBackground
 import com.example.ui.components.VoiceNoteRow
+import com.example.ui.theme.ChatBubbleStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -100,6 +111,8 @@ fun ChatScreen(
     currentUserId: String,
     couple: CoupleSpace?,
     partner: CoupleMember?,
+    partnerDisplayName: String,
+    localPrefs: LocalPrefs,
     messages: List<ChatMessage>,
     onSendMessage: (
         type: MessageType,
@@ -113,6 +126,8 @@ fun ChatScreen(
     ) -> Unit,
     onMarkSeen: (List<ChatMessage>) -> Unit,
     onDeleteMessage: (String) -> Unit,
+    onSaveMessageToMemory: (ChatMessage) -> Unit,
+    onStartCall: (CallType) -> Unit,
     onSetTyping: (Boolean) -> Unit,
     onShowToast: (String) -> Unit,
     onOpenUsTab: () -> Unit,
@@ -123,6 +138,7 @@ fun ChatScreen(
     val listState = rememberLazyListState()
 
     var draft by remember { mutableStateOf("") }
+    var isLoveNoteMode by remember { mutableStateOf(false) }
     var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var selectedMessageForActions by remember { mutableStateOf<ChatMessage?>(null) }
     var zoomImageBase64 by remember { mutableStateOf<String?>(null) }
@@ -167,7 +183,6 @@ fun ChatScreen(
         }
     }
 
-    // Photo Picker (zero storage permission!)
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -184,7 +199,6 @@ fun ChatScreen(
         }
     }
 
-    // Document/File Picker (SAF zero storage permission!)
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -200,7 +214,6 @@ fun ChatScreen(
         }
     }
 
-    // Camera capture via FileProvider
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { ok ->
@@ -242,7 +255,10 @@ fun ChatScreen(
         }
     }
 
-    RomanticGlowBackground(modifier = modifier.fillMaxSize()) {
+    RomanticGlowBackground(
+        pattern = localPrefs.chatBackgroundPattern,
+        modifier = modifier.fillMaxSize()
+    ) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(
                 modifier = Modifier
@@ -250,7 +266,7 @@ fun ChatScreen(
                     .widthIn(max = 680.dp)
                     .imePadding()
             ) {
-                // Header
+                // Header with Audio & Video call controls
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f),
                     tonalElevation = 1.dp
@@ -258,18 +274,18 @@ fun ChatScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         PartnerAvatar(
-                            name = partner?.displayName ?: "JustUs",
+                            name = if (partner != null) partnerDisplayName else "JustUs",
                             avatarBase64 = partner?.avatarBase64,
                             size = 44.dp
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = partner?.displayName ?: "Our Conversation",
+                                text = if (partner != null) partnerDisplayName else "Our Conversation",
                                 style = MaterialTheme.typography.headlineSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
@@ -279,6 +295,7 @@ fun ChatScreen(
                                 text = when {
                                     couple == null -> "Create your space to start chatting"
                                     partner?.typing == true -> "typing…"
+                                    !partner?.moodLabel.isNullOrBlank() -> "${partner?.moodEmoji ?: "♥"} ${partner?.moodLabel}"
                                     partner?.isActivityFresh() == true -> partner.activityLabel ?: "Private room"
                                     partner != null -> "Private 2-person chat"
                                     else -> "Waiting for your partner to join"
@@ -290,6 +307,28 @@ fun ChatScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        if (couple != null && couple.memberUids.size == 2) {
+                            IconButton(
+                                onClick = { onStartCall(CallType.AUDIO) },
+                                modifier = Modifier.testTag("chat_audio_call_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Call,
+                                    contentDescription = "Start audio call",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            IconButton(
+                                onClick = { onStartCall(CallType.VIDEO) },
+                                modifier = Modifier.testTag("chat_video_call_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Videocam,
+                                    contentDescription = "Start video call",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -298,7 +337,6 @@ fun ChatScreen(
                         PairingRequiredCard(onOpenUsTab = onOpenUsTab)
                     }
                 } else {
-                    // Messages list
                     if (messages.isEmpty()) {
                         Box(
                             modifier = Modifier.weight(1f).fillMaxWidth().padding(20.dp),
@@ -324,6 +362,7 @@ fun ChatScreen(
                                     message = msg,
                                     isMine = isMine,
                                     isSeen = isSeen,
+                                    bubbleStyle = localPrefs.chatBubbleStyle,
                                     isPlaying = playingMessageId == msg.id,
                                     onTogglePlay = {
                                         val b64 = msg.mediaBase64 ?: return@ChatBubble
@@ -344,6 +383,7 @@ fun ChatScreen(
                                             b64
                                         ).onFailure { onShowToast("Could not open attachment.") }
                                     },
+                                    onSaveToMemory = { onSaveMessageToMemory(msg) },
                                     onLongPress = { selectedMessageForActions = msg }
                                 )
                             }
@@ -464,7 +504,10 @@ fun ChatScreen(
                                             onSetTyping(it.isNotBlank())
                                         },
                                         placeholder = {
-                                            Text(stringResource(R.string.message_placeholder))
+                                            Text(
+                                                if (isLoveNoteMode) "Write a keepsake Love Note…"
+                                                else stringResource(R.string.message_placeholder)
+                                            )
                                         },
                                         shape = RoundedCornerShape(24.dp),
                                         colors = OutlinedTextFieldDefaults.colors(
@@ -506,9 +549,11 @@ fun ChatScreen(
                                             onClick = {
                                                 val text = draft.trim()
                                                 if (text.isNotEmpty()) {
-                                                    onSendMessage(MessageType.TEXT, text, null, null, null, null, replyTarget) {
+                                                    val msgType = if (isLoveNoteMode) MessageType.LOVE_NOTE else MessageType.TEXT
+                                                    onSendMessage(msgType, text, null, null, null, null, replyTarget) {
                                                         draft = ""
                                                         replyTarget = null
+                                                        isLoveNoteMode = false
                                                     }
                                                 }
                                             },
@@ -526,65 +571,72 @@ fun ChatScreen(
                                     }
                                 }
 
-                                // Media action bar: Camera, Gallery, Attachment
+                                // Media & Love Note action bar
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.Start,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    IconButton(
-                                        onClick = {
-                                            val granted = ContextCompat.checkSelfPermission(
-                                                context, Manifest.permission.CAMERA
-                                            ) == PackageManager.PERMISSION_GRANTED
-                                            if (granted) {
-                                                val (uri, _) = MediaUtils.createCameraPhotoUri(context)
-                                                pendingCameraUri = uri
-                                                cameraLauncher.launch(uri)
-                                            } else {
-                                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                            }
-                                        },
-                                        modifier = Modifier.testTag("chat_camera_button")
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.CameraAlt,
-                                            contentDescription = "Take photo",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                val granted = ContextCompat.checkSelfPermission(
+                                                    context, Manifest.permission.CAMERA
+                                                ) == PackageManager.PERMISSION_GRANTED
+                                                if (granted) {
+                                                    val (uri, _) = MediaUtils.createCameraPhotoUri(context)
+                                                    pendingCameraUri = uri
+                                                    cameraLauncher.launch(uri)
+                                                } else {
+                                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("chat_camera_button")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.CameraAlt,
+                                                contentDescription = "Take photo",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                photoPickerLauncher.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("chat_gallery_button")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.PhotoLibrary,
+                                                contentDescription = "Choose photo from gallery",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                                            modifier = Modifier.testTag("chat_file_button")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.AttachFile,
+                                                contentDescription = "Attach file (up to 400 KB)",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            photoPickerLauncher.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+
+                                    FilterChip(
+                                        selected = isLoveNoteMode,
+                                        onClick = { isLoveNoteMode = !isLoveNoteMode },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Rounded.Favorite,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
                                             )
                                         },
-                                        modifier = Modifier.testTag("chat_gallery_button")
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.PhotoLibrary,
-                                            contentDescription = "Choose photo from gallery",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            filePickerLauncher.launch(arrayOf("*/*"))
-                                        },
-                                        modifier = Modifier.testTag("chat_file_button")
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.AttachFile,
-                                            contentDescription = "Attach file (up to 400 KB)",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    Text(
-                                        text = "Camera • Photo • File (≤400 KB) • Voice",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        label = { Text("Love Note") },
+                                        modifier = Modifier.testTag("chat_love_note_chip")
                                     )
                                 }
                             }
@@ -595,17 +647,30 @@ fun ChatScreen(
         }
     }
 
-    // Message action dialog (reply / delete own)
+    // Message action dialog (Save to Memories / Reply / Delete)
     selectedMessageForActions?.let { msg ->
         AlertDialog(
             onDismissRequest = { selectedMessageForActions = null },
             title = { Text(msg.senderName) },
             text = {
-                Text(
-                    msg.body.ifBlank { msg.fileName ?: msg.parsedType.name },
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        msg.body.ifBlank { msg.fileName ?: msg.parsedType.name },
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    TextButton(
+                        onClick = {
+                            onSaveMessageToMemory(msg)
+                            selectedMessageForActions = null
+                        },
+                        modifier = Modifier.testTag("save_message_memory_action")
+                    ) {
+                        Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save to Our Moments")
+                    }
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -674,22 +739,40 @@ private fun ChatBubble(
     message: ChatMessage,
     isMine: Boolean,
     isSeen: Boolean,
+    bubbleStyle: ChatBubbleStyle,
     isPlaying: Boolean,
     onTogglePlay: () -> Unit,
     onImageClick: () -> Unit,
     onFileClick: () -> Unit,
+    onSaveToMemory: () -> Unit,
     onLongPress: () -> Unit
 ) {
-    val bubbleColor = if (isMine) MaterialTheme.colorScheme.primary
-    else MaterialTheme.colorScheme.surfaceContainerHigh
-    val contentColor = if (isMine) MaterialTheme.colorScheme.onPrimary
-    else MaterialTheme.colorScheme.onSurface
-    val shape = RoundedCornerShape(
-        topStart = 20.dp,
-        topEnd = 20.dp,
-        bottomStart = if (isMine) 20.dp else 4.dp,
-        bottomEnd = if (isMine) 4.dp else 20.dp
-    )
+    val isLoveNote = message.parsedType == MessageType.LOVE_NOTE
+    val bubbleColor = when {
+        isLoveNote -> MaterialTheme.colorScheme.tertiaryContainer
+        isMine -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val contentColor = when {
+        isLoveNote -> MaterialTheme.colorScheme.onTertiaryContainer
+        isMine -> MaterialTheme.colorScheme.onPrimary
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val shape = when {
+        isLoveNote || bubbleStyle == ChatBubbleStyle.LOVE_LETTER -> RoundedCornerShape(16.dp)
+        bubbleStyle == ChatBubbleStyle.PILL -> RoundedCornerShape(26.dp)
+        else -> RoundedCornerShape(
+            topStart = 20.dp,
+            topEnd = 20.dp,
+            bottomStart = if (isMine) 20.dp else 4.dp,
+            bottomEnd = if (isMine) 4.dp else 20.dp
+        )
+    }
+    val borderStroke = when {
+        isLoveNote -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+        bubbleStyle == ChatBubbleStyle.LOVE_LETTER -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        else -> null
+    }
     val bitmap = remember(message.mediaBase64, message.messageType) {
         if (message.parsedType == MessageType.IMAGE) MediaUtils.decodeBase64Bitmap(message.mediaBase64) else null
     }
@@ -700,7 +783,7 @@ private fun ChatBubble(
     ) {
         Surface(
             modifier = Modifier
-                .widthIn(max = 290.dp)
+                .widthIn(max = 300.dp)
                 .combinedClickable(
                     onClick = {
                         when (message.parsedType) {
@@ -713,9 +796,30 @@ private fun ChatBubble(
                     onLongClick = onLongPress
                 ),
             shape = shape,
-            color = bubbleColor
+            color = bubbleColor,
+            border = borderStroke
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                if (isLoveNote) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Favorite,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "LOVE NOTE",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
                 if (!message.replyToPreview.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -768,7 +872,7 @@ private fun ChatBubble(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                Icons.Rounded.InsertDriveFile,
+                                Icons.AutoMirrored.Rounded.InsertDriveFile,
                                 contentDescription = null,
                                 tint = contentColor,
                                 modifier = Modifier.size(22.dp)
@@ -790,6 +894,14 @@ private fun ChatBubble(
                         }
                     }
 
+                    MessageType.LOVE_NOTE -> {
+                        Text(
+                            text = message.body,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic),
+                            color = contentColor
+                        )
+                    }
+
                     else -> {
                         Text(
                             text = message.body,
@@ -803,8 +915,26 @@ private fun ChatBubble(
                 Row(
                     modifier = Modifier.align(Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (message.parsedType == MessageType.IMAGE ||
+                        message.parsedType == MessageType.VOICE ||
+                        message.parsedType == MessageType.LOVE_NOTE
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable(onClick = onSaveToMemory),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.BookmarkAdd,
+                                contentDescription = "Save to Moments",
+                                tint = contentColor.copy(alpha = 0.8f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                     message.createdAt?.toDate()?.time?.let { ms ->
                         Text(
                             text = MediaUtils.formatTime(ms),

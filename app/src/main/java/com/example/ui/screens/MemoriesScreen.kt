@@ -7,6 +7,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -79,12 +81,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.CoupleSpace
 import com.example.data.DateType
+import com.example.data.LocalPrefs
 import com.example.data.MediaUtils
 import com.example.data.MemoryItem
+import com.example.data.MemorySource
 import com.example.data.MemoryType
 import com.example.data.SpecialDate
 import com.example.data.VoiceNotePlayer
@@ -101,6 +106,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun MemoriesScreen(
     couple: CoupleSpace?,
+    localPrefs: LocalPrefs,
     memories: List<MemoryItem>,
     dates: List<SpecialDate>,
     onAddMemory: (
@@ -135,6 +141,7 @@ fun MemoriesScreen(
     var filterTag by remember { mutableStateOf("ALL") }
     var showAddMemoryDialog by remember { mutableStateOf(false) }
     var showAddDateDialog by remember { mutableStateOf(false) }
+    var zoomMemoryPhotoBase64 by remember { mutableStateOf<String?>(null) }
 
     val voicePlayer = remember(context) { VoiceNotePlayer(context) }
     var playingMemoryId by remember { mutableStateOf<String?>(null) }
@@ -146,6 +153,8 @@ fun MemoriesScreen(
     val filteredMemories = remember(memories, filterTag) {
         when (filterTag) {
             "FAVORITES" -> memories.filter { it.favorite }
+            "CALLS" -> memories.filter { it.parsedSource == MemorySource.CALL_MANUAL || it.parsedSource == MemorySource.CALL_AUTO }
+            "CHAT" -> memories.filter { it.parsedSource == MemorySource.CHAT_MANUAL || it.parsedSource == MemorySource.CHAT_AUTO }
             "PHOTO" -> memories.filter { it.parsedType == MemoryType.PHOTO }
             "VOICE" -> memories.filter { it.parsedType == MemoryType.VOICE }
             "NOTE" -> memories.filter { it.parsedType == MemoryType.NOTE || it.parsedType == MemoryType.MILESTONE }
@@ -153,14 +162,16 @@ fun MemoriesScreen(
         }
     }
 
-    RomanticGlowBackground(modifier = modifier.fillMaxSize()) {
+    RomanticGlowBackground(
+        pattern = localPrefs.chatBackgroundPattern,
+        modifier = modifier.fillMaxSize()
+    ) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 640.dp)
             ) {
-                // Header & Segmented Switcher
                 Column(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -195,7 +206,6 @@ fun MemoriesScreen(
                         PairingRequiredCard(onOpenUsTab = onOpenUsTab)
                     }
                 } else if (sectionIndex == 0) {
-                    // Filter chips
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -203,6 +213,8 @@ fun MemoriesScreen(
                         val filters = listOf(
                             "ALL" to "All",
                             "FAVORITES" to "Favorites",
+                            "CALLS" to "Calls",
+                            "CHAT" to "Chat",
                             "PHOTO" to "Photos",
                             "VOICE" to "Voice",
                             "NOTE" to "Notes"
@@ -238,6 +250,7 @@ fun MemoriesScreen(
                                 MemoryCard(
                                     memory = mem,
                                     isPlaying = playingMemoryId == mem.id,
+                                    onImageClick = { mem.mediaBase64?.let { zoomMemoryPhotoBase64 = it } },
                                     onTogglePlay = {
                                         val b64 = mem.mediaBase64 ?: return@MemoryCard
                                         voicePlayer.playOrStop(
@@ -255,7 +268,6 @@ fun MemoriesScreen(
                         item { Spacer(Modifier.height(80.dp)) }
                     }
                 } else {
-                    // Countdowns & Shared Calendar
                     LazyColumn(
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
@@ -307,6 +319,33 @@ fun MemoriesScreen(
         }
     }
 
+    zoomMemoryPhotoBase64?.let { b64 ->
+        val bmp = remember(b64) { MediaUtils.decodeBase64Bitmap(b64) }
+        Dialog(onDismissRequest = { zoomMemoryPhotoBase64 = null }) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Column(horizontalAlignment = Alignment.End) {
+                    IconButton(onClick = { zoomMemoryPhotoBase64 = null }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close photo preview")
+                    }
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Memory photo preview",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 12.dp, bottom = 16.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     if (showAddMemoryDialog) {
         AddMemoryDialog(
             onDismiss = { showAddMemoryDialog = false },
@@ -338,6 +377,7 @@ fun MemoriesScreen(
 private fun MemoryCard(
     memory: MemoryItem,
     isPlaying: Boolean,
+    onImageClick: () -> Unit,
     onTogglePlay: () -> Unit,
     onToggleFavorite: () -> Unit,
     onDelete: () -> Unit
@@ -359,6 +399,7 @@ private fun MemoryCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(210.dp)
+                        .clickable(onClick = onImageClick)
                 )
             }
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -367,7 +408,20 @@ private fun MemoryCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (memory.parsedSource != MemorySource.MANUAL) {
+                            Surface(
+                                shape = RoundedCornerShape(50.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                            ) {
+                                Text(
+                                    text = memory.parsedSource.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         Text(
                             text = memory.title,
                             style = MaterialTheme.typography.titleLarge,

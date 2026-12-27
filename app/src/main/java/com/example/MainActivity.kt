@@ -1,12 +1,21 @@
 package com.example
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,6 +56,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -55,18 +65,27 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.ActivityDetectionHelper
 import com.example.data.ActivityMode
+import com.example.data.CallType
 import com.example.data.JustUsRepository
 import com.example.data.LocalPrefs
+import com.example.data.MemorySource
+import com.example.data.MemoryType
+import com.example.data.MessageType
 import com.example.data.ThemePreferences
 import com.example.data.UiState
 import com.example.data.authStateFlow
 import com.example.data.performSafeSignOut
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.CallExperienceLayer
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MemoriesScreen
+import com.example.ui.screens.MinimizedCallFloatingBar
 import com.example.ui.screens.TogetherScreen
 import com.example.ui.screens.UsScreen
+import com.example.ui.theme.AppThemePalette
+import com.example.ui.theme.ChatBackgroundPattern
+import com.example.ui.theme.ChatBubbleStyle
 import com.example.ui.theme.JustUsTheme
 import com.example.ui.theme.ThemeMode
 import com.example.viewmodel.JustUsViewModel
@@ -100,7 +119,10 @@ class MainActivity : ComponentActivity() {
             val themePrefs = remember(context) { ThemePreferences(context) }
             val localPrefs by themePrefs.prefsFlow.collectAsStateWithLifecycle(initialValue = LocalPrefs())
 
-            JustUsTheme(themeMode = localPrefs.themeMode) {
+            JustUsTheme(
+                themeMode = localPrefs.themeMode,
+                palette = localPrefs.themePalette
+            ) {
                 JustUsRoot(
                     themePrefs = themePrefs,
                     localPrefs = localPrefs
@@ -149,7 +171,7 @@ private fun JustUsAuthenticatedShell(
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) { "APPLICATION_KEY missing" }
                 val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
-                JustUsViewModel(JustUsRepository(db), currentUserId)
+                JustUsViewModel(app.applicationContext, JustUsRepository(db), currentUserId)
             }
         }
     )
@@ -161,6 +183,8 @@ private fun JustUsAuthenticatedShell(
     val memoriesState by viewModel.memories.collectAsStateWithLifecycle()
     val datesState by viewModel.specialDates.collectAsStateWithLifecycle()
     val touchesState by viewModel.touches.collectAsStateWithLifecycle()
+    val promptAnswersState by viewModel.promptAnswers.collectAsStateWithLifecycle()
+    val callState by viewModel.callState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
     val profile = (profileState as? UiState.Success)?.data
@@ -170,13 +194,20 @@ private fun JustUsAuthenticatedShell(
     val memories = (memoriesState as? UiState.Success)?.data.orEmpty()
     val dates = (datesState as? UiState.Success)?.data.orEmpty()
     val touches = (touchesState as? UiState.Success)?.data.orEmpty()
+    val promptAnswers = (promptAnswersState as? UiState.Success)?.data.orEmpty()
 
     val me = members.firstOrNull { it.userId == currentUserId }
     val partner = members.firstOrNull { it.userId != currentUserId }
+    val partnerDisplayName = localPrefs.partnerNickname.ifBlank {
+        partner?.displayName?.ifBlank { "Partner" } ?: "Partner"
+    }
+
+    LaunchedEffect(couple, partner, localPrefs, profile?.displayName) {
+        viewModel.syncCallContext(couple, partner, localPrefs)
+    }
 
     var selectedTab by rememberSaveable { mutableStateOf("Home") }
 
-    // Back press from secondary tab returns to Home
     if (selectedTab != "Home") {
         BackHandler { selectedTab = "Home" }
     }
@@ -185,6 +216,68 @@ private fun JustUsAuthenticatedShell(
         viewModel.toastMessage.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
+    }
+
+    // Call permissions & MediaProjection Screen Share launchers
+    var pendingCallType by remember { mutableStateOf<CallType?>(null) }
+    val callPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val requested = pendingCallType
+        pendingCallType = null
+        if (requested != null) {
+            val micOk = grants[Manifest.permission.RECORD_AUDIO] == true ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            val camOk = grants[Manifest.permission.CAMERA] == true ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            when {
+                !micOk -> viewModel.showToast("Microphone permission is needed to place a call.")
+                requested == CallType.VIDEO && !camOk -> {
+                    viewModel.showToast("Camera denied — starting voice call.")
+                    viewModel.startCall(CallType.AUDIO)
+                }
+                else -> viewModel.startCall(requested)
+            }
+        }
+    }
+
+    fun launchCall(callType: CallType) {
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (callType == CallType.VIDEO &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.CAMERA)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needed.isEmpty()) {
+            viewModel.startCall(callType)
+        } else {
+            pendingCallType = callType
+            callPermissionLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    val screenShareLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            viewModel.startScreenShare(data)
+        } else {
+            viewModel.showToast("Screen sharing was cancelled.")
+        }
+    }
+
+    fun requestScreenShare() {
+        val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        screenShareLauncher.launch(mpm.createScreenCaptureIntent())
     }
 
     // Refresh auto-detected foreground app when user returns to JustUs
@@ -200,145 +293,258 @@ private fun JustUsAuthenticatedShell(
         onDispose { }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+    Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useRail = maxWidth >= 600.dp
 
-        Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            bottomBar = {
-                if (!useRail) {
-                    NavigationBar {
-                        JustUsTabs.forEach { tab ->
-                            val selected = selectedTab == tab.route
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { selectedTab = tab.route },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label
-                                    )
-                                },
-                                label = { Text(tab.label) },
-                                modifier = Modifier.testTag("nav_${tab.route.lowercase()}")
-                            )
+            Scaffold(
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                bottomBar = {
+                    if (!useRail) {
+                        NavigationBar {
+                            JustUsTabs.forEach { tab ->
+                                val selected = selectedTab == tab.route
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { selectedTab = tab.route },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label
+                                        )
+                                    },
+                                    label = { Text(tab.label) },
+                                    modifier = Modifier.testTag("nav_${tab.route.lowercase()}")
+                                )
+                            }
                         }
                     }
                 }
-            }
-        ) { innerPadding ->
-            Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                if (useRail) {
-                    NavigationRail {
-                        JustUsTabs.forEach { tab ->
-                            val selected = selectedTab == tab.route
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { selectedTab = tab.route },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label
-                                    )
-                                },
-                                label = { Text(tab.label) },
-                                modifier = Modifier.testTag("rail_${tab.route.lowercase()}")
-                            )
+            ) { innerPadding ->
+                Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    if (useRail) {
+                        NavigationRail {
+                            JustUsTabs.forEach { tab ->
+                                val selected = selectedTab == tab.route
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { selectedTab = tab.route },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label
+                                        )
+                                    },
+                                    label = { Text(tab.label) },
+                                    modifier = Modifier.testTag("rail_${tab.route.lowercase()}")
+                                )
+                            }
                         }
                     }
-                }
 
-                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    when (selectedTab) {
-                        "Home" -> HomeScreen(
-                            currentUserId = currentUserId,
-                            profile = profile,
-                            couple = couple,
-                            me = me,
-                            partner = partner,
-                            messages = messages,
-                            memories = memories,
-                            dates = dates,
-                            touches = touches,
-                            onSendTouch = viewModel::sendLoveTouch,
-                            onNavigateToTab = { selectedTab = it }
+                    Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                        MinimizedCallFloatingBar(
+                            callState = callState,
+                            partnerName = partnerDisplayName,
+                            partnerAvatar = partner?.avatarBase64,
+                            onExpand = { viewModel.setCallMinimized(false) },
+                            onToggleMic = viewModel::toggleMicMute,
+                            onHangUp = viewModel::hangUpCall
                         )
 
-                        "Chat" -> ChatScreen(
-                            currentUserId = currentUserId,
-                            couple = couple,
-                            partner = partner,
-                            messages = messages,
-                            onSendMessage = viewModel::sendMessage,
-                            onMarkSeen = viewModel::markSeen,
-                            onDeleteMessage = viewModel::deleteMessage,
-                            onSetTyping = viewModel::setTyping,
-                            onShowToast = viewModel::showToast,
-                            onOpenUsTab = { selectedTab = "Us" }
-                        )
+                        Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                            when (selectedTab) {
+                                "Home" -> HomeScreen(
+                                    currentUserId = currentUserId,
+                                    profile = profile,
+                                    couple = couple,
+                                    me = me,
+                                    partner = partner,
+                                    partnerDisplayName = partnerDisplayName,
+                                    localPrefs = localPrefs,
+                                    messages = messages,
+                                    memories = memories,
+                                    dates = dates,
+                                    touches = touches,
+                                    promptAnswers = promptAnswers,
+                                    onSendTouch = viewModel::sendLoveTouch,
+                                    onStartCall = ::launchCall,
+                                    onUpdateMood = viewModel::updateMood,
+                                    onSubmitPromptAnswer = viewModel::submitPromptAnswer,
+                                    onSavePromptToMemory = { title, caption ->
+                                        viewModel.addMemory(
+                                            title = title,
+                                            caption = caption,
+                                            type = MemoryType.NOTE,
+                                            dateMillis = System.currentTimeMillis(),
+                                            source = MemorySource.MANUAL
+                                        )
+                                    },
+                                    onSendDateIdeaToChat = { idea ->
+                                        viewModel.sendMessage(
+                                            type = MessageType.LOVE_NOTE,
+                                            body = "${idea.emoji} Date Night Idea: ${idea.title}\n${idea.description}",
+                                            autoSaveToMemories = localPrefs.autoSaveChatMoments
+                                        ) {
+                                            viewModel.showToast("Date idea sent to Chat!")
+                                        }
+                                    },
+                                    onNavigateToTab = { selectedTab = it }
+                                )
 
-                        "Together" -> TogetherScreen(
-                            couple = couple,
-                            me = me,
-                            partner = partner,
-                            localPrefs = localPrefs,
-                            onUpdateLocation = viewModel::updateLiveLocation,
-                            onClearLocation = viewModel::clearLiveLocation,
-                            onUpdateActivity = viewModel::updateActivityStatus,
-                            onSetAutoActivityPref = { enabled ->
-                                scope.launch { themePrefs.setAutoActivityEnabled(enabled) }
-                            },
-                            onSetShareAppNamePref = { enabled ->
-                                scope.launch { themePrefs.setShareAppName(enabled) }
-                            },
-                            onToggleExcludedPackage = { pkg ->
-                                scope.launch { themePrefs.toggleExcludedPackage(pkg) }
-                            },
-                            onShowToast = viewModel::showToast,
-                            onOpenUsTab = { selectedTab = "Us" }
-                        )
+                                "Chat" -> ChatScreen(
+                                    currentUserId = currentUserId,
+                                    couple = couple,
+                                    partner = partner,
+                                    partnerDisplayName = partnerDisplayName,
+                                    localPrefs = localPrefs,
+                                    messages = messages,
+                                    onSendMessage = { type, body, b64, mime, file, dur, reply, onSent ->
+                                        viewModel.sendMessage(
+                                            type = type,
+                                            body = body,
+                                            mediaBase64 = b64,
+                                            mediaMimeType = mime,
+                                            fileName = file,
+                                            durationSec = dur,
+                                            replyTo = reply,
+                                            autoSaveToMemories = localPrefs.autoSaveChatMoments,
+                                            onSent = onSent
+                                        )
+                                    },
+                                    onMarkSeen = viewModel::markSeen,
+                                    onDeleteMessage = viewModel::deleteMessage,
+                                    onSaveMessageToMemory = viewModel::saveChatMessageToMemory,
+                                    onStartCall = ::launchCall,
+                                    onSetTyping = viewModel::setTyping,
+                                    onShowToast = viewModel::showToast,
+                                    onOpenUsTab = { selectedTab = "Us" }
+                                )
 
-                        "Memories" -> MemoriesScreen(
-                            couple = couple,
-                            memories = memories,
-                            dates = dates,
-                            onAddMemory = viewModel::addMemory,
-                            onToggleFavorite = viewModel::toggleMemoryFavorite,
-                            onDeleteMemory = viewModel::deleteMemory,
-                            onAddSpecialDate = viewModel::addSpecialDate,
-                            onDeleteSpecialDate = viewModel::deleteSpecialDate,
-                            onShowToast = viewModel::showToast,
-                            onOpenUsTab = { selectedTab = "Us" }
-                        )
+                                "Together" -> TogetherScreen(
+                                    couple = couple,
+                                    me = me,
+                                    partner = partner,
+                                    partnerDisplayName = partnerDisplayName,
+                                    localPrefs = localPrefs,
+                                    onStartCall = ::launchCall,
+                                    onUpdateLocation = viewModel::updateLiveLocation,
+                                    onClearLocation = viewModel::clearLiveLocation,
+                                    onUpdateActivity = viewModel::updateActivityStatus,
+                                    onSetAutoActivityPref = { enabled ->
+                                        scope.launch { themePrefs.setAutoActivityEnabled(enabled) }
+                                    },
+                                    onSetShareAppNamePref = { enabled ->
+                                        scope.launch { themePrefs.setShareAppName(enabled) }
+                                    },
+                                    onToggleExcludedPackage = { pkg ->
+                                        scope.launch { themePrefs.toggleExcludedPackage(pkg) }
+                                    },
+                                    onShowToast = viewModel::showToast,
+                                    onOpenUsTab = { selectedTab = "Us" }
+                                )
 
-                        else -> UsScreen(
-                            profile = profile,
-                            couple = couple,
-                            partner = partner,
-                            themeMode = localPrefs.themeMode,
-                            isBusy = isBusy,
-                            onCreateSpace = viewModel::createSpace,
-                            onRegenerateInvite = viewModel::regenerateInvite,
-                            onJoinSpace = viewModel::joinSpace,
-                            onUpdateProfile = viewModel::updateProfile,
-                            onSetThemeMode = { mode: ThemeMode ->
-                                scope.launch { themePrefs.setThemeMode(mode) }
-                            },
-                            onSignOut = {
-                                scope.launch {
-                                    performSafeSignOut(credentialManager) {
-                                        viewModel.clearSharingBeforeSignOut()
-                                        themePrefs.clearSharingPreferencesOnSignOut()
-                                        ActivityDetectionHelper.cancelSharingNotification(context)
-                                    }
-                                }
-                            },
-                            onShowToast = viewModel::showToast
-                        )
+                                "Memories" -> MemoriesScreen(
+                                    couple = couple,
+                                    localPrefs = localPrefs,
+                                    memories = memories,
+                                    dates = dates,
+                                    onAddMemory = { title, caption, type, dateMillis, b64, mime, dur, onSaved ->
+                                        viewModel.addMemory(
+                                            title = title,
+                                            caption = caption,
+                                            type = type,
+                                            dateMillis = dateMillis,
+                                            mediaBase64 = b64,
+                                            mediaMimeType = mime,
+                                            durationSec = dur,
+                                            source = MemorySource.MANUAL,
+                                            onSaved = onSaved
+                                        )
+                                    },
+                                    onToggleFavorite = viewModel::toggleMemoryFavorite,
+                                    onDeleteMemory = viewModel::deleteMemory,
+                                    onAddSpecialDate = viewModel::addSpecialDate,
+                                    onDeleteSpecialDate = viewModel::deleteSpecialDate,
+                                    onShowToast = viewModel::showToast,
+                                    onOpenUsTab = { selectedTab = "Us" }
+                                )
+
+                                else -> UsScreen(
+                                    profile = profile,
+                                    couple = couple,
+                                    partner = partner,
+                                    localPrefs = localPrefs,
+                                    isBusy = isBusy,
+                                    onCreateSpace = viewModel::createSpace,
+                                    onRegenerateInvite = viewModel::regenerateInvite,
+                                    onJoinSpace = viewModel::joinSpace,
+                                    onUpdateProfile = viewModel::updateProfile,
+                                    onUpdateSpaceCustomization = viewModel::updateSpaceCustomization,
+                                    onSetThemeMode = { mode: ThemeMode ->
+                                        scope.launch { themePrefs.setThemeMode(mode) }
+                                    },
+                                    onSetThemePalette = { palette: AppThemePalette ->
+                                        scope.launch { themePrefs.setThemePalette(palette) }
+                                    },
+                                    onSetChatBubbleStyle = { style: ChatBubbleStyle ->
+                                        scope.launch { themePrefs.setChatBubbleStyle(style) }
+                                    },
+                                    onSetChatBackgroundPattern = { pattern: ChatBackgroundPattern ->
+                                        scope.launch { themePrefs.setChatBackgroundPattern(pattern) }
+                                    },
+                                    onSetPartnerNickname = { nick ->
+                                        scope.launch { themePrefs.setPartnerNickname(nick) }
+                                    },
+                                    onSetAutoSaveCallMoments = { enabled ->
+                                        scope.launch { themePrefs.setAutoSaveCallMoments(enabled) }
+                                    },
+                                    onSetAutoSaveChatMoments = { enabled ->
+                                        scope.launch { themePrefs.setAutoSaveChatMoments(enabled) }
+                                    },
+                                    onSetTurnConfig = { url, user, pass ->
+                                        scope.launch { themePrefs.setTurnConfig(url, user, pass) }
+                                    },
+                                    onSignOut = {
+                                        scope.launch {
+                                            performSafeSignOut(credentialManager) {
+                                                viewModel.clearSharingBeforeSignOut()
+                                                themePrefs.clearSharingPreferencesOnSignOut()
+                                                ActivityDetectionHelper.cancelSharingNotification(context)
+                                            }
+                                        }
+                                    },
+                                    onShowToast = viewModel::showToast
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+
+        CallExperienceLayer(
+            callState = callState,
+            partner = partner,
+            partnerDisplayName = partnerDisplayName,
+            eglContext = viewModel.callCoordinator.eglContext,
+            localVideoSink = viewModel.callCoordinator.localVideoSink,
+            remoteVideoSink = viewModel.callCoordinator.remoteVideoSink,
+            onAcceptCall = viewModel::acceptCall,
+            onDeclineCall = viewModel::declineCall,
+            onHangUp = viewModel::hangUpCall,
+            onToggleMic = viewModel::toggleMicMute,
+            onToggleSpeaker = viewModel::toggleSpeakerphone,
+            onToggleCamera = viewModel::toggleCamera,
+            onFlipCamera = viewModel::switchCamera,
+            onRequestScreenShare = ::requestScreenShare,
+            onStopScreenShare = viewModel::stopScreenShare,
+            onCaptureSnapshot = viewModel::captureCallSnapshot,
+            onToggleRecordingConsent = viewModel::toggleRecordingConsent,
+            onSendReaction = viewModel::sendCallReaction,
+            onSetMinimized = viewModel::setCallMinimized,
+            onShowToast = viewModel::showToast
+        )
     }
 }

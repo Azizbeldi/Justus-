@@ -23,6 +23,8 @@
         "createdBy": { "type": "string", "description": "UID of the creator." },
         "memberUids": { "type": "array", "description": "Bounded list of 1 or 2 member UIDs." },
         "activeInviteCode": { "type": "string", "description": "Currently active human-readable invite code (LOVE-XXXX-XXXX)." },
+        "spaceTitle": { "type": "string", "description": "Optional custom title for the shared couple space." },
+        "spaceMotto": { "type": "string", "description": "Optional shared banner motto or quote." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on edits." }
       },
@@ -45,7 +47,7 @@
     },
     "CoupleMember": {
       "title": "CoupleMember",
-      "description": "Partner profile, typing indicator, voluntary live location, and activity sharing status.",
+      "description": "Partner profile, mood vibe, typing indicator, voluntary live location, and activity sharing status.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "UID of this member." },
@@ -54,6 +56,9 @@
         "displayName": { "type": "string", "description": "Display name shown to partner." },
         "avatarBase64": { "type": "string", "description": "Optional compressed JPEG avatar base64." },
         "typing": { "type": "boolean", "description": "True while composing a chat message." },
+        "moodEmoji": { "type": "string", "description": "Optional current mood emoji." },
+        "moodLabel": { "type": "string", "description": "Optional current mood label." },
+        "moodUpdatedAt": { "type": "string", "format": "date-time", "description": "Timestamp of last mood check-in." },
         "locationSharingEnabled": { "type": "boolean", "description": "Independent live location sharing switch." },
         "latitude": { "type": "number", "description": "Latest shared latitude (cleared when OFF)." },
         "longitude": { "type": "number", "description": "Latest shared longitude (cleared when OFF)." },
@@ -69,7 +74,7 @@
     },
     "ChatMessage": {
       "title": "ChatMessage",
-      "description": "Private couple chat message supporting text, photos, voice notes, files, replies, and read receipts.",
+      "description": "Private couple chat message supporting text, photos, voice notes, files, love notes, replies, and read receipts.",
       "type": "object",
       "properties": {
         "coupleId": { "type": "string", "description": "Parent couple ID." },
@@ -92,7 +97,7 @@
     },
     "MemoryItem": {
       "title": "MemoryItem",
-      "description": "Shared scrapbook memory item (photo, note, voice memory, or milestone).",
+      "description": "Shared scrapbook memory item (photo, note, voice memory, or milestone) saved manually or automatically from calls and chat.",
       "type": "object",
       "properties": {
         "coupleId": { "type": "string", "description": "Parent couple ID." },
@@ -107,6 +112,8 @@
         "durationSec": { "type": "integer", "description": "Optional voice duration in seconds." },
         "dateMillis": { "type": "integer", "description": "Moment date epoch millis." },
         "favorite": { "type": "boolean", "description": "True if favorited by couple." },
+        "source": { "type": "string", "enum": ["MANUAL", "CALL_MANUAL", "CALL_AUTO", "CHAT_MANUAL", "CHAT_AUTO"], "description": "Origin of this saved memory." },
+        "sourceRefId": { "type": "string", "description": "Optional source message or call ID used to avoid duplicates." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on edits." }
       },
@@ -144,6 +151,69 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." }
       },
       "required": ["coupleId", "senderUid", "senderName", "memberUids", "emoji", "label", "createdAt"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Real-time WebRTC audio/video call and screen-sharing signaling session with mutual-consent recording state.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "description": "Parent couple ID." },
+        "callerUid": { "type": "string", "description": "UID of partner initiating the call." },
+        "callerName": { "type": "string", "description": "Caller display name." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs (size 1 or 2)." },
+        "callType": { "type": "string", "enum": ["AUDIO", "VIDEO"], "description": "Initial call modality." },
+        "status": { "type": "string", "enum": ["RINGING", "ACTIVE", "ENDED", "DECLINED", "MISSED"], "description": "Lifecycle status of the call." },
+        "offerSdp": { "type": "string", "description": "Latest WebRTC SDP offer." },
+        "answerSdp": { "type": "string", "description": "Latest WebRTC SDP answer." },
+        "offerSeq": { "type": "integer", "description": "Monotonic counter for SDP offer renegotiations." },
+        "answerSeq": { "type": "integer", "description": "Monotonic counter matching the answered offerSeq." },
+        "screenSharingUid": { "type": "string", "description": "UID currently sharing screen, if any." },
+        "audioMutedUids": { "type": "array", "description": "UIDs currently muted (max 2)." },
+        "cameraMutedUids": { "type": "array", "description": "UIDs with camera disabled (max 2)." },
+        "recordingConsentUids": { "type": "array", "description": "UIDs consenting to voice moment recording (max 2)." },
+        "recordingActive": { "type": "boolean", "description": "True while a mutual-consent moment recording is in progress." },
+        "liveReactionEmoji": { "type": "string", "description": "Latest live emoji reaction during the call." },
+        "liveReactionSenderUid": { "type": "string", "description": "UID of sender of the latest reaction." },
+        "liveReactionSeq": { "type": "integer", "description": "Counter for live emoji bursts." },
+        "endedByUid": { "type": "string", "description": "UID that ended or declined the call." },
+        "durationSec": { "type": "integer", "description": "Final connected call duration in seconds." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on signaling changes." }
+      },
+      "required": ["coupleId", "callerUid", "callerName", "memberUids", "callType", "status", "offerSeq", "answerSeq", "audioMutedUids", "cameraMutedUids", "recordingConsentUids", "recordingActive", "liveReactionSeq", "durationSec", "createdAt", "updatedAt"]
+    },
+    "IceCandidateDoc": {
+      "title": "IceCandidateDoc",
+      "description": "WebRTC ICE candidate exchanged between partners during an active call.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "description": "Parent couple ID." },
+        "callId": { "type": "string", "description": "Parent call ID." },
+        "senderUid": { "type": "string", "description": "UID that generated this ICE candidate." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs (size 1 or 2)." },
+        "sdpMid": { "type": "string", "description": "SDP media stream identification." },
+        "sdpMLineIndex": { "type": "integer", "description": "Media line index." },
+        "sdp": { "type": "string", "description": "ICE candidate SDP string." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." }
+      },
+      "required": ["coupleId", "callId", "senderUid", "memberUids", "sdpMid", "sdpMLineIndex", "sdp", "createdAt"]
+    },
+    "DailyPromptAnswer": {
+      "title": "DailyPromptAnswer",
+      "description": "Partner answer to a fun daily couple spark prompt.",
+      "type": "object",
+      "properties": {
+        "coupleId": { "type": "string", "description": "Parent couple ID." },
+        "authorUid": { "type": "string", "description": "Author UID." },
+        "authorName": { "type": "string", "description": "Author display name." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs (size 1 or 2)." },
+        "promptKey": { "type": "string", "description": "Date and prompt identifier key." },
+        "questionText": { "type": "string", "description": "Prompt question text." },
+        "answerText": { "type": "string", "description": "Partner response text." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on edits." }
+      },
+      "required": ["coupleId", "authorUid", "authorName", "memberUids", "promptKey", "questionText", "answerText", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -161,7 +231,7 @@
     },
     "/couples/{coupleId}/members/{memberUid}": {
       "schema": { "$ref": "#/entities/CoupleMember" },
-      "description": "Per-partner live state (profile, typing, location, activity)."
+      "description": "Per-partner live state (profile, mood, typing, location, activity)."
     },
     "/couples/{coupleId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
@@ -178,6 +248,18 @@
     "/couples/{coupleId}/touches/{touchId}": {
       "schema": { "$ref": "#/entities/LoveTouch" },
       "description": "Quick romantic nudges between partners."
+    },
+    "/couples/{coupleId}/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "WebRTC audio/video call & screen-sharing signaling documents."
+    },
+    "/couples/{coupleId}/calls/{callId}/candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidateDoc" },
+      "description": "WebRTC ICE candidates for an active call."
+    },
+    "/couples/{coupleId}/prompts/{promptId}": {
+      "schema": { "$ref": "#/entities/DailyPromptAnswer" },
+      "description": "Partner answers to daily couple spark questions."
     }
   }
 }

@@ -1,15 +1,24 @@
 package com.example.viewmodel
 
+import android.content.Context
+import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.call.CallSessionCoordinator
+import com.example.call.CallUiState
 import com.example.data.ActivityMode
+import com.example.data.CallSession
+import com.example.data.CallType
 import com.example.data.ChatMessage
 import com.example.data.CoupleMember
 import com.example.data.CoupleSpace
+import com.example.data.DailyPromptAnswer
 import com.example.data.DateType
 import com.example.data.JustUsRepository
+import com.example.data.LocalPrefs
 import com.example.data.LoveTouch
 import com.example.data.MemoryItem
+import com.example.data.MemorySource
 import com.example.data.MemoryType
 import com.example.data.MessageType
 import com.example.data.SpecialDate
@@ -36,15 +45,26 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class JustUsViewModel(
+    appContext: Context,
     private val repository: JustUsRepository,
     val currentUserId: String
 ) : ViewModel() {
 
-    private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val toastMessage: SharedFlow<String> = _toastMessage.asSharedFlow()
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    val callCoordinator = CallSessionCoordinator(
+        context = appContext,
+        repository = repository,
+        currentUserId = currentUserId,
+        scope = viewModelScope,
+        onToast = { _toastMessage.tryEmit(it) }
+    )
+
+    val callState: StateFlow<CallUiState> = callCoordinator.state
 
     init {
         viewModelScope.launch {
@@ -102,6 +122,39 @@ class JustUsViewModel(
             if (couple == null) flowOf(emptyList())
             else repository.observeTouches(couple.id, currentUserId)
         }.toUiStateFlow("Failed to load touches")
+
+    val promptAnswers: StateFlow<UiState<List<DailyPromptAnswer>>> =
+        coupleSpace.flatMapLatest { state ->
+            val couple = (state as? UiState.Success)?.data
+            if (couple == null) flowOf(emptyList())
+            else repository.observePromptAnswers(couple.id, currentUserId)
+        }.toUiStateFlow("Failed to load daily prompts")
+
+    private val activeCallsFlow: Flow<List<CallSession>> =
+        coupleSpace.flatMapLatest { state ->
+            val couple = (state as? UiState.Success)?.data
+            if (couple == null) flowOf(emptyList())
+            else repository.observeActiveCalls(couple.id, currentUserId)
+        }
+
+    init {
+        viewModelScope.launch {
+            activeCallsFlow
+                .catch { /* Handled via UiState flows */ }
+                .collect { calls ->
+                    callCoordinator.onActiveCallsSnapshot(calls)
+                }
+        }
+    }
+
+    fun syncCallContext(couple: CoupleSpace?, partner: CoupleMember?, localPrefs: LocalPrefs) {
+        callCoordinator.updateContext(
+            couple = couple,
+            myName = currentDisplayName(),
+            partner = partner,
+            localPrefs = localPrefs
+        )
+    }
 
     private fun <T> Flow<T>.toUiStateFlow(fallbackError: String): StateFlow<UiState<T>> =
         this.map<T, UiState<T>> { UiState.Success(it) }
@@ -182,6 +235,40 @@ class JustUsViewModel(
         }
     }
 
+    fun updateSpaceCustomization(spaceTitle: String, spaceMotto: String) {
+        val couple = currentCouple() ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateSpaceCustomization(couple.id, spaceTitle, spaceMotto)
+                .onSuccess { _toastMessage.tryEmit("Couple space updated!") }
+                .onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
+            _isBusy.value = false
+        }
+    }
+
+    fun updateMood(emoji: String, label: String) {
+        val couple = currentCouple() ?: return
+        viewModelScope.launch {
+            repository.updateMood(couple.id, emoji, label)
+                .onSuccess {
+                    if (emoji.isNotBlank() || label.isNotBlank()) {
+                        _toastMessage.tryEmit("Vibe updated: $emoji $label")
+                    }
+                }
+                .onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
+        }
+    }
+
+    fun submitPromptAnswer(promptKey: String, questionText: String, answerText: String) {
+        val couple = currentCouple() ?: return
+        if (answerText.isBlank()) return
+        viewModelScope.launch {
+            repository.submitPromptAnswer(couple, currentDisplayName(), promptKey, questionText, answerText)
+                .onSuccess { _toastMessage.tryEmit("Answer shared with your partner!") }
+                .onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
+        }
+    }
+
     fun sendMessage(
         type: MessageType,
         body: String,
@@ -190,6 +277,7 @@ class JustUsViewModel(
         fileName: String? = null,
         durationSec: Long? = null,
         replyTo: ChatMessage? = null,
+        autoSaveToMemories: Boolean = false,
         onSent: () -> Unit = {}
     ) {
         val couple = currentCouple() ?: run {
@@ -207,9 +295,77 @@ class JustUsViewModel(
                 fileName = fileName,
                 durationSec = durationSec,
                 replyTo = replyTo
-            ).onSuccess {
+            ).onSuccess { messageId ->
                 onSent()
                 repository.setTyping(couple.id, false)
+                if (autoSaveToMemories && (type == MessageType.IMAGE || type == MessageType.VOICE || type == MessageType.LOVE_NOTE)) {
+                    val memoryType = when (type) {
+                        MessageType.IMAGE -> MemoryType.PHOTO
+                        MessageType.VOICE -> MemoryType.VOICE
+                        else -> MemoryType.NOTE
+                    }
+                    val title = when (type) {
+                        MessageType.IMAGE -> "Photo shared in chat"
+                        MessageType.VOICE -> "Voice note in chat"
+                        MessageType.LOVE_NOTE -> "Love note from ${currentDisplayName()}"
+                        else -> "Chat moment"
+                    }
+                    repository.addMemory(
+                        couple = couple,
+                        authorName = currentDisplayName(),
+                        title = title,
+                        caption = body.ifBlank { fileName ?: "" },
+                        type = memoryType,
+                        dateMillis = System.currentTimeMillis(),
+                        mediaBase64 = mediaBase64,
+                        mediaMimeType = mediaMimeType,
+                        durationSec = durationSec,
+                        source = MemorySource.CHAT_AUTO,
+                        sourceRefId = messageId,
+                        customMemoryId = "chat_$messageId"
+                    )
+                }
+            }.onFailure { err ->
+                _toastMessage.tryEmit(friendlyFirestoreMessage(err))
+            }
+        }
+    }
+
+    fun saveChatMessageToMemory(msg: ChatMessage) {
+        val couple = currentCouple() ?: return
+        viewModelScope.launch {
+            val memoryType = when (msg.parsedType) {
+                MessageType.IMAGE -> MemoryType.PHOTO
+                MessageType.VOICE -> MemoryType.VOICE
+                else -> MemoryType.NOTE
+            }
+            val title = when (msg.parsedType) {
+                MessageType.IMAGE -> "Photo from ${msg.senderName}"
+                MessageType.VOICE -> "Voice note from ${msg.senderName}"
+                MessageType.LOVE_NOTE -> "Love note from ${msg.senderName}"
+                MessageType.FILE -> msg.fileName ?: "Shared file"
+                MessageType.TEXT -> "Quote from ${msg.senderName}"
+            }
+            val caption = when (msg.parsedType) {
+                MessageType.IMAGE -> msg.body
+                MessageType.VOICE -> "Saved voice note (${msg.durationSec ?: 0}s)."
+                else -> msg.body.ifBlank { msg.fileName ?: "" }
+            }
+            repository.addMemory(
+                couple = couple,
+                authorName = msg.senderName.ifBlank { currentDisplayName() },
+                title = title,
+                caption = caption,
+                type = memoryType,
+                dateMillis = msg.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+                mediaBase64 = if (memoryType == MemoryType.PHOTO || memoryType == MemoryType.VOICE) msg.mediaBase64 else null,
+                mediaMimeType = if (memoryType == MemoryType.PHOTO || memoryType == MemoryType.VOICE) msg.mediaMimeType else null,
+                durationSec = msg.durationSec,
+                source = MemorySource.CHAT_MANUAL,
+                sourceRefId = msg.id,
+                customMemoryId = "chat_${msg.id}"
+            ).onSuccess {
+                _toastMessage.tryEmit("Saved to Our Moments ♥")
             }.onFailure { err ->
                 _toastMessage.tryEmit(friendlyFirestoreMessage(err))
             }
@@ -269,6 +425,7 @@ class JustUsViewModel(
         mediaBase64: String? = null,
         mediaMimeType: String? = null,
         durationSec: Long? = null,
+        source: MemorySource = MemorySource.MANUAL,
         onSaved: () -> Unit = {}
     ) {
         val couple = currentCouple() ?: run {
@@ -286,7 +443,8 @@ class JustUsViewModel(
                 dateMillis = dateMillis,
                 mediaBase64 = mediaBase64,
                 mediaMimeType = mediaMimeType,
-                durationSec = durationSec
+                durationSec = durationSec,
+                source = source
             ).onSuccess {
                 _toastMessage.tryEmit("Memory saved to Our Moments")
                 onSaved()
@@ -357,11 +515,35 @@ class JustUsViewModel(
         }
     }
 
+    // --- Call Actions ---
+
+    fun startCall(callType: CallType) = callCoordinator.startOutgoingCall(callType)
+    fun acceptCall(call: CallSession, withVideo: Boolean) = callCoordinator.acceptIncomingCall(call, withVideo)
+    fun declineCall(call: CallSession) = callCoordinator.declineIncomingCall(call)
+    fun hangUpCall() = callCoordinator.hangUp()
+    fun toggleMicMute() = callCoordinator.toggleMicMute()
+    fun toggleSpeakerphone() = callCoordinator.toggleSpeakerphone()
+    fun toggleCamera() = callCoordinator.toggleCamera()
+    fun switchCamera() = callCoordinator.switchCamera()
+    fun startScreenShare(projectionData: Intent) = callCoordinator.startScreenShare(projectionData)
+    fun stopScreenShare() = callCoordinator.stopScreenShare()
+    fun setCallMinimized(minimized: Boolean) = callCoordinator.setMinimized(minimized)
+    fun captureCallSnapshot() = callCoordinator.captureCallPhotoMoment(manual = true)
+    fun toggleRecordingConsent() = callCoordinator.toggleRecordingConsent()
+    fun sendCallReaction(emoji: String) = callCoordinator.sendLiveReaction(emoji)
+
     fun showToast(msg: String) {
         _toastMessage.tryEmit(msg)
     }
 
     suspend fun clearSharingBeforeSignOut() {
+        callCoordinator.teardownForSignOut()
         repository.clearAllSharingOnSignOut(currentCouple()?.id)
     }
+
+    override fun onCleared() {
+        callCoordinator.dispose()
+        super.onCleared()
+    }
 }
+

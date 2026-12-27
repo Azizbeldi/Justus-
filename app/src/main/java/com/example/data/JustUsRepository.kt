@@ -132,6 +132,64 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun updateSpaceCustomization(
+        coupleId: String,
+        spaceTitle: String,
+        spaceMotto: String
+    ): Result<Unit> {
+        val path = "couples/$coupleId"
+        return try {
+            requireUserId()
+            val cleanTitle = spaceTitle.trim().take(50)
+            val cleanMotto = spaceMotto.trim().take(120)
+            val updates = mutableMapOf<String, Any>(
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "spaceTitle" to if (cleanTitle.isNotEmpty()) cleanTitle else FieldValue.delete(),
+                "spaceMotto" to if (cleanMotto.isNotEmpty()) cleanMotto else FieldValue.delete()
+            )
+            db.document(path).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateMood(coupleId: String, emoji: String, label: String): Result<Unit> {
+        var path = "couples/$coupleId/members"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("couples").document(coupleId).collection("members").document(uid)
+            path = ref.path
+            val cleanEmoji = emoji.trim().take(16)
+            val cleanLabel = label.trim().take(60)
+            val updates = if (cleanEmoji.isEmpty() && cleanLabel.isEmpty()) {
+                mapOf(
+                    "moodEmoji" to FieldValue.delete(),
+                    "moodLabel" to FieldValue.delete(),
+                    "moodUpdatedAt" to FieldValue.delete(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            } else {
+                mapOf(
+                    "moodEmoji" to cleanEmoji.ifEmpty { "♥" },
+                    "moodLabel" to cleanLabel.ifEmpty { "Thinking of you" },
+                    "moodUpdatedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            }
+            ref.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     // --- Couple Space & Atomic Two-Person Pairing ---
 
     fun observeCoupleSpace(userId: String): Flow<CoupleSpace?> = flow {
@@ -367,7 +425,7 @@ class JustUsRepository(private val db: FirebaseFirestore) {
     suspend fun syncPreJoinMemberUids(couple: CoupleSpace) {
         if (couple.memberUids.size != 2) return
         val uid = auth.currentUser?.uid ?: return
-        val collections = listOf("messages", "memories", "dates")
+        val collections = listOf("messages", "memories", "dates", "prompts")
         for (col in collections) {
             runCatching {
                 val snap = db.collection("couples").document(couple.id).collection(col)
@@ -422,7 +480,7 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         fileName: String? = null,
         durationSec: Long? = null,
         replyTo: ChatMessage? = null
-    ): Result<Unit> {
+    ): Result<String> {
         var path = "couples/${couple.id}/messages"
         return try {
             val uid = requireUserId()
@@ -450,7 +508,7 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null } as Map<String, Any>
             docRef.set(payload).await()
-            Result.success(Unit)
+            Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -622,15 +680,30 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         dateMillis: Long,
         mediaBase64: String? = null,
         mediaMimeType: String? = null,
-        durationSec: Long? = null
+        durationSec: Long? = null,
+        source: MemorySource = MemorySource.MANUAL,
+        sourceRefId: String? = null,
+        customMemoryId: String? = null
     ): Result<Unit> {
         var path = "couples/${couple.id}/memories"
         return try {
             val uid = requireUserId()
             val cleanTitle = title.trim().take(100)
             require(cleanTitle.isNotEmpty()) { "Please enter a title for this memory." }
-            val ref = db.collection("couples").document(couple.id).collection("memories").document()
+            val memoriesCol = db.collection("couples").document(couple.id).collection("memories")
+            val sanitizedCustomId = customMemoryId?.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")?.take(120)
+            val ref = if (!sanitizedCustomId.isNullOrBlank()) {
+                memoriesCol.document(sanitizedCustomId)
+            } else {
+                memoriesCol.document()
+            }
             path = ref.path
+            if (!sanitizedCustomId.isNullOrBlank()) {
+                if (ref.get().await().exists()) {
+                    return Result.success(Unit)
+                }
+            }
+            val cleanRefId = sourceRefId?.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")?.take(120)?.takeIf { it.isNotEmpty() }
             val payload = mutableMapOf<String, Any?>(
                 "coupleId" to couple.id,
                 "authorUid" to uid,
@@ -644,6 +717,8 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                 "durationSec" to durationSec?.coerceIn(0L, 300L),
                 "dateMillis" to dateMillis.coerceAtLeast(1L),
                 "favorite" to false,
+                "source" to source.name,
+                "sourceRefId" to cleanRefId,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null } as Map<String, Any>
@@ -804,6 +879,324 @@ class JustUsRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- WebRTC Calls & Screen Sharing Signaling ---
+
+    fun observeActiveCalls(coupleId: String, userId: String): Flow<List<CallSession>> = flow {
+        val path = "couples/$coupleId/calls"
+        emitAll(
+            db.collection("couples").document(coupleId).collection("calls")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(CallSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { !it.isTerminal() }
+                        .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    fun observeCall(coupleId: String, callId: String, userId: String): Flow<CallSession?> = flow {
+        val path = "couples/$coupleId/calls/$callId"
+        emitAll(
+            db.document(path)
+                .snapshots()
+                .map { it.toObject(CallSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .catch { error ->
+                    handleFlowError(error, OperationType.GET, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    fun observeIceCandidates(coupleId: String, callId: String, userId: String): Flow<List<IceCandidateDoc>> = flow {
+        val path = "couples/$coupleId/calls/$callId/candidates"
+        emitAll(
+            db.collection("couples").document(coupleId).collection("calls").document(callId)
+                .collection("candidates")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(IceCandidateDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun createCall(
+        couple: CoupleSpace,
+        callerName: String,
+        callType: CallType,
+        offerSdp: String
+    ): Result<String> {
+        var path = "couples/${couple.id}/calls"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("couples").document(couple.id).collection("calls").document()
+            path = ref.path
+            val payload = mapOf(
+                "coupleId" to couple.id,
+                "callerUid" to uid,
+                "callerName" to callerName.trim().take(60).ifBlank { "My Love" },
+                "memberUids" to couple.memberUids,
+                "callType" to callType.name,
+                "status" to CallStatus.RINGING.name,
+                "offerSdp" to offerSdp.take(30000),
+                "offerSeq" to 1L,
+                "answerSeq" to 0L,
+                "audioMutedUids" to emptyList<String>(),
+                "cameraMutedUids" to if (callType == CallType.AUDIO) listOf(uid) else emptyList(),
+                "recordingConsentUids" to emptyList<String>(),
+                "recordingActive" to false,
+                "liveReactionSeq" to 0L,
+                "durationSec" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            ref.set(payload).await()
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun answerCall(
+        coupleId: String,
+        callId: String,
+        answerSdp: String,
+        answerSeq: Long
+    ): Result<Unit> {
+        val path = "couples/$coupleId/calls/$callId"
+        return try {
+            requireUserId()
+            db.document(path).update(
+                mapOf(
+                    "status" to CallStatus.ACTIVE.name,
+                    "answerSdp" to answerSdp.take(30000),
+                    "answerSeq" to answerSeq.coerceIn(0L, 10000L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendRenegotiationOffer(
+        coupleId: String,
+        callId: String,
+        offerSdp: String,
+        offerSeq: Long,
+        callType: CallType? = null
+    ): Result<Unit> {
+        val path = "couples/$coupleId/calls/$callId"
+        return try {
+            requireUserId()
+            val updates = mutableMapOf<String, Any>(
+                "offerSdp" to offerSdp.take(30000),
+                "offerSeq" to offerSeq.coerceIn(0L, 10000L),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (callType != null) {
+                updates["callType"] = callType.name
+            }
+            db.document(path).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendRenegotiationAnswer(
+        coupleId: String,
+        callId: String,
+        answerSdp: String,
+        answerSeq: Long
+    ): Result<Unit> {
+        val path = "couples/$coupleId/calls/$callId"
+        return try {
+            requireUserId()
+            db.document(path).update(
+                mapOf(
+                    "answerSdp" to answerSdp.take(30000),
+                    "answerSeq" to answerSeq.coerceIn(0L, 10000L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateCallControls(
+        coupleId: String,
+        callId: String,
+        updates: Map<String, Any>
+    ): Result<Unit> {
+        val path = "couples/$coupleId/calls/$callId"
+        return try {
+            requireUserId()
+            val payload = updates.toMutableMap().apply {
+                this["updatedAt"] = FieldValue.serverTimestamp()
+            }
+            db.document(path).update(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun endCall(
+        coupleId: String,
+        callId: String,
+        status: CallStatus,
+        durationSec: Long
+    ): Result<Unit> {
+        val path = "couples/$coupleId/calls/$callId"
+        return try {
+            val uid = requireUserId()
+            db.document(path).update(
+                mapOf(
+                    "status" to status.name,
+                    "endedByUid" to uid,
+                    "durationSec" to durationSec.coerceIn(0L, 86400L),
+                    "recordingActive" to false,
+                    "screenSharingUid" to FieldValue.delete(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addIceCandidate(
+        couple: CoupleSpace,
+        callId: String,
+        sdpMid: String,
+        sdpMLineIndex: Int,
+        sdp: String
+    ): Result<Unit> {
+        var path = "couples/${couple.id}/calls/$callId/candidates"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("couples").document(couple.id).collection("calls")
+                .document(callId).collection("candidates").document()
+            path = ref.path
+            ref.set(
+                mapOf(
+                    "coupleId" to couple.id,
+                    "callId" to callId,
+                    "senderUid" to uid,
+                    "memberUids" to couple.memberUids,
+                    "sdpMid" to sdpMid.take(64),
+                    "sdpMLineIndex" to sdpMLineIndex.coerceIn(0, 32),
+                    "sdp" to sdp.take(2048),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Daily Couple Spark Questions ---
+
+    fun observePromptAnswers(coupleId: String, userId: String): Flow<List<DailyPromptAnswer>> = flow {
+        val path = "couples/$coupleId/prompts"
+        emitAll(
+            db.collection("couples").document(coupleId).collection("prompts")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(DailyPromptAnswer::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun submitPromptAnswer(
+        couple: CoupleSpace,
+        authorName: String,
+        promptKey: String,
+        questionText: String,
+        answerText: String
+    ): Result<Unit> {
+        var path = "couples/${couple.id}/prompts"
+        return try {
+            val uid = requireUserId()
+            val cleanKey = promptKey.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(64)
+            val docId = "${cleanKey}_${uid}".take(128)
+            val ref = db.collection("couples").document(couple.id).collection("prompts").document(docId)
+            path = ref.path
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(
+                    mapOf(
+                        "answerText" to answerText.trim().take(500),
+                        "authorName" to authorName.trim().take(60).ifBlank { "My Love" },
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "coupleId" to couple.id,
+                        "authorUid" to uid,
+                        "authorName" to authorName.trim().take(60).ifBlank { "My Love" },
+                        "memberUids" to couple.memberUids,
+                        "promptKey" to cleanKey,
+                        "questionText" to questionText.trim().take(240),
+                        "answerText" to answerText.trim().take(500),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }

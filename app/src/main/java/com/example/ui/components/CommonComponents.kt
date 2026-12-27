@@ -55,7 +55,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Fill
 import com.example.data.MediaUtils
+import com.example.ui.theme.ChatBackgroundPattern
 
 @Composable
 fun PartnerAvatar(
@@ -157,6 +160,7 @@ fun OverlappingCoupleAvatars(
 @Composable
 fun RomanticGlowBackground(
     modifier: Modifier = Modifier,
+    pattern: ChatBackgroundPattern = ChatBackgroundPattern.GLOW,
     content: @Composable () -> Unit
 ) {
     val primary = MaterialTheme.colorScheme.primary
@@ -182,6 +186,74 @@ fun RomanticGlowBackground(
                 center = Offset(size.width * 0.12f, size.height * 0.48f),
                 radius = size.width * 0.65f
             )
+            when (pattern) {
+                ChatBackgroundPattern.GLOW -> Unit
+                ChatBackgroundPattern.HEARTS -> {
+                    val stepX = 110.dp.toPx()
+                    val stepY = 120.dp.toPx()
+                    var row = 0
+                    var y = 40.dp.toPx()
+                    while (y < size.height) {
+                        var x = if (row % 2 == 0) 36.dp.toPx() else 90.dp.toPx()
+                        while (x < size.width) {
+                            val r = 7.dp.toPx()
+                            val path = Path().apply {
+                                moveTo(x, y + r * 0.35f)
+                                cubicTo(x - r, y - r * 0.55f, x - r * 1.4f, y + r * 0.55f, x, y + r * 1.35f)
+                                cubicTo(x + r * 1.4f, y + r * 0.55f, x + r, y - r * 0.55f, x, y + r * 0.35f)
+                                close()
+                            }
+                            drawPath(path = path, color = primary.copy(alpha = 0.06f), style = Fill)
+                            x += stepX
+                        }
+                        y += stepY
+                        row++
+                    }
+                }
+                ChatBackgroundPattern.STARS -> {
+                    val stepX = 95.dp.toPx()
+                    val stepY = 105.dp.toPx()
+                    var row = 0
+                    var y = 32.dp.toPx()
+                    while (y < size.height) {
+                        var x = if (row % 2 == 0) 28.dp.toPx() else 74.dp.toPx()
+                        while (x < size.width) {
+                            val arm = 6.dp.toPx()
+                            val path = Path().apply {
+                                moveTo(x, y - arm)
+                                quadraticTo(x, y, x + arm, y)
+                                quadraticTo(x, y, x, y + arm)
+                                quadraticTo(x, y, x - arm, y)
+                                quadraticTo(x, y, x, y - arm)
+                                close()
+                            }
+                            drawPath(path = path, color = tertiary.copy(alpha = 0.11f), style = Fill)
+                            x += stepX
+                        }
+                        y += stepY
+                        row++
+                    }
+                }
+                ChatBackgroundPattern.CONFETTI -> {
+                    val stepX = 72.dp.toPx()
+                    val stepY = 78.dp.toPx()
+                    var row = 0
+                    var y = 26.dp.toPx()
+                    while (y < size.height) {
+                        var x = if (row % 2 == 0) 24.dp.toPx() else 58.dp.toPx()
+                        var col = 0
+                        while (x < size.width) {
+                            val dotColor = if ((row + col) % 2 == 0) primary.copy(alpha = 0.075f)
+                            else tertiary.copy(alpha = 0.085f)
+                            drawCircle(color = dotColor, radius = 3.2.dp.toPx(), center = Offset(x, y))
+                            x += stepX
+                            col++
+                        }
+                        y += stepY
+                        row++
+                    }
+                }
+            }
         }
         content()
     }

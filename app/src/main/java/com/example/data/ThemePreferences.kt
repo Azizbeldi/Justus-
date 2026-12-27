@@ -8,6 +8,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.ui.theme.AppThemePalette
+import com.example.ui.theme.ChatBackgroundPattern
+import com.example.ui.theme.ChatBubbleStyle
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -16,6 +19,15 @@ private val Context.justUsDataStore: DataStore<Preferences> by preferencesDataSt
 
 data class LocalPrefs(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themePalette: AppThemePalette = AppThemePalette.ROSE_QUARTZ,
+    val chatBubbleStyle: ChatBubbleStyle = ChatBubbleStyle.CLASSIC,
+    val chatBackgroundPattern: ChatBackgroundPattern = ChatBackgroundPattern.GLOW,
+    val partnerNickname: String = "",
+    val autoSaveCallMoments: Boolean = true,
+    val autoSaveChatMoments: Boolean = true,
+    val turnServerUrl: String = "",
+    val turnUsername: String = "",
+    val turnCredential: String = "",
     val autoActivityEnabled: Boolean = false,
     val shareAppName: Boolean = true,
     val excludedPackages: Set<String> = emptySet(),
@@ -27,6 +39,15 @@ class ThemePreferences(context: Context) {
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val THEME_PALETTE = stringPreferencesKey("theme_palette")
+        val CHAT_BUBBLE_STYLE = stringPreferencesKey("chat_bubble_style")
+        val CHAT_BG_PATTERN = stringPreferencesKey("chat_bg_pattern")
+        val PARTNER_NICKNAME = stringPreferencesKey("partner_nickname")
+        val AUTO_SAVE_CALL_MOMENTS = booleanPreferencesKey("auto_save_call_moments")
+        val AUTO_SAVE_CHAT_MOMENTS = booleanPreferencesKey("auto_save_chat_moments")
+        val TURN_SERVER_URL = stringPreferencesKey("turn_server_url")
+        val TURN_USERNAME = stringPreferencesKey("turn_username")
+        val TURN_CREDENTIAL = stringPreferencesKey("turn_credential")
         val AUTO_ACTIVITY_ENABLED = booleanPreferencesKey("auto_activity_enabled")
         val SHARE_APP_NAME = booleanPreferencesKey("share_app_name")
         val EXCLUDED_PACKAGES = stringSetPreferencesKey("excluded_packages")
@@ -37,6 +58,15 @@ class ThemePreferences(context: Context) {
         val rawTheme = prefs[Keys.THEME_MODE] ?: ThemeMode.SYSTEM.name
         LocalPrefs(
             themeMode = ThemeMode.entries.firstOrNull { it.name == rawTheme } ?: ThemeMode.SYSTEM,
+            themePalette = AppThemePalette.fromRaw(prefs[Keys.THEME_PALETTE]),
+            chatBubbleStyle = ChatBubbleStyle.fromRaw(prefs[Keys.CHAT_BUBBLE_STYLE]),
+            chatBackgroundPattern = ChatBackgroundPattern.fromRaw(prefs[Keys.CHAT_BG_PATTERN]),
+            partnerNickname = prefs[Keys.PARTNER_NICKNAME] ?: "",
+            autoSaveCallMoments = prefs[Keys.AUTO_SAVE_CALL_MOMENTS] ?: true,
+            autoSaveChatMoments = prefs[Keys.AUTO_SAVE_CHAT_MOMENTS] ?: true,
+            turnServerUrl = prefs[Keys.TURN_SERVER_URL] ?: "",
+            turnUsername = prefs[Keys.TURN_USERNAME] ?: "",
+            turnCredential = prefs[Keys.TURN_CREDENTIAL] ?: "",
             autoActivityEnabled = prefs[Keys.AUTO_ACTIVITY_ENABLED] ?: false,
             shareAppName = prefs[Keys.SHARE_APP_NAME] ?: true,
             excludedPackages = prefs[Keys.EXCLUDED_PACKAGES] ?: emptySet(),
@@ -46,6 +76,38 @@ class ThemePreferences(context: Context) {
 
     suspend fun setThemeMode(mode: ThemeMode) {
         appContext.justUsDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setThemePalette(palette: AppThemePalette) {
+        appContext.justUsDataStore.edit { it[Keys.THEME_PALETTE] = palette.name }
+    }
+
+    suspend fun setChatBubbleStyle(style: ChatBubbleStyle) {
+        appContext.justUsDataStore.edit { it[Keys.CHAT_BUBBLE_STYLE] = style.name }
+    }
+
+    suspend fun setChatBackgroundPattern(pattern: ChatBackgroundPattern) {
+        appContext.justUsDataStore.edit { it[Keys.CHAT_BG_PATTERN] = pattern.name }
+    }
+
+    suspend fun setPartnerNickname(nickname: String) {
+        appContext.justUsDataStore.edit { it[Keys.PARTNER_NICKNAME] = nickname.trim().take(40) }
+    }
+
+    suspend fun setAutoSaveCallMoments(enabled: Boolean) {
+        appContext.justUsDataStore.edit { it[Keys.AUTO_SAVE_CALL_MOMENTS] = enabled }
+    }
+
+    suspend fun setAutoSaveChatMoments(enabled: Boolean) {
+        appContext.justUsDataStore.edit { it[Keys.AUTO_SAVE_CHAT_MOMENTS] = enabled }
+    }
+
+    suspend fun setTurnConfig(url: String, username: String, credential: String) {
+        appContext.justUsDataStore.edit {
+            it[Keys.TURN_SERVER_URL] = url.trim().take(200)
+            it[Keys.TURN_USERNAME] = username.trim().take(120)
+            it[Keys.TURN_CREDENTIAL] = credential.trim().take(120)
+        }
     }
 
     suspend fun setAutoActivityEnabled(enabled: Boolean) {

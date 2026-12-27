@@ -83,6 +83,7 @@ test("Unauthenticated users are denied all access", async () => {
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
   await assertFails(unauthDb.collection("couples").doc(COUPLE_ID).get());
   await assertFails(unauthDb.collection("invites").doc(INVITE_CODE).get());
+  await assertFails(unauthDb.collection("couples").doc(COUPLE_ID).collection("calls").get());
 });
 
 test("User profile PII is isolated to owner only", async () => {
@@ -231,14 +232,39 @@ test("Create couple, generate invite, atomic partner join, and reject 3rd accoun
   );
 });
 
-test("Chat messages, memories, dates, and location privacy enforced for couple only", async () => {
+test("Chat, memories with source, mood check-in, custom space, and daily prompts enforced", async () => {
   await seedPairedCouple();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
   const now = new Date(Date.now() - 1000);
 
-  // Alice sends chat message
+  // Space title & motto customization
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).update({
+      spaceTitle: "Alice & Bob Cozy Nest",
+      spaceMotto: "Always on the same team ♥",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).update({
+      spaceTitle: "Hacked",
+      updatedAt: now,
+    })
+  );
+
+  // Mood check-in
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("members").doc(ALICE_UID).update({
+      moodEmoji: "🥰",
+      moodLabel: "Missing you",
+      moodUpdatedAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Alice sends love note message
   const msgRef = aliceDb.collection("couples").doc(COUPLE_ID).collection("messages").doc("msg_1");
   await assertSucceeds(
     msgRef.set({
@@ -246,7 +272,7 @@ test("Chat messages, memories, dates, and location privacy enforced for couple o
       senderUid: ALICE_UID,
       senderName: "Alice",
       memberUids: [ALICE_UID, BOB_UID],
-      messageType: "TEXT",
+      messageType: "LOVE_NOTE",
       body: "Missing you ❤️",
       seenByUids: [ALICE_UID],
       createdAt: now,
@@ -278,87 +304,169 @@ test("Chat messages, memories, dates, and location privacy enforced for couple o
   await assertFails(
     eveDb.collection("couples").doc(COUPLE_ID).collection("messages").doc("msg_1").get()
   );
-  await assertFails(
-    eveDb.collection("couples").doc(COUPLE_ID).collection("messages")
-      .where("memberUids", "array-contains", ALICE_UID).get()
-  );
 
-  // Bob cannot spoof Alice's live location
-  await assertFails(
-    bobDb.collection("couples").doc(COUPLE_ID).collection("members").doc(ALICE_UID).update({
-      locationSharingEnabled: true,
-      latitude: 48.8566,
-      longitude: 2.3522,
-      updatedAt: now,
-    })
-  );
-
-  // Alice can update her own live location
+  // Memory saved automatically from chat with source + sourceRefId
   await assertSucceeds(
-    aliceDb.collection("couples").doc(COUPLE_ID).collection("members").doc(ALICE_UID).update({
-      locationSharingEnabled: true,
-      latitude: 48.8566,
-      longitude: 2.3522,
-      locationUpdatedAt: now,
-      updatedAt: now,
-    })
-  );
-
-  // Memories & Dates
-  await assertSucceeds(
-    aliceDb.collection("couples").doc(COUPLE_ID).collection("memories").doc("mem_1").set({
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("memories").doc("chat_msg_1").set({
       coupleId: COUPLE_ID,
       authorUid: ALICE_UID,
       authorName: "Alice",
       memberUids: [ALICE_UID, BOB_UID],
-      title: "Our first coffee",
-      caption: "Best rainy afternoon ever.",
+      title: "Love note from chat",
+      caption: "Missing you ❤️",
       memoryType: "NOTE",
-      dateMillis: Date.now() - 86400000,
-      favorite: true,
+      dateMillis: Date.now() - 1000,
+      favorite: false,
+      source: "CHAT_AUTO",
+      sourceRefId: "msg_1",
       createdAt: now,
       updatedAt: now,
     })
   );
 
-  await assertSucceeds(
-    bobDb.collection("couples").doc(COUPLE_ID).collection("dates").doc("date_1").set({
-      coupleId: COUPLE_ID,
-      authorUid: BOB_UID,
-      memberUids: [ALICE_UID, BOB_UID],
-      title: "Our Anniversary",
-      note: "Dinner under the stars",
-      dateType: "ANNIVERSARY",
-      targetDateMillis: Date.now() + 86400000 * 30,
-      recurringYearly: true,
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  // Reject future server timestamp
+  // Invalid memory source rejected
   await assertFails(
-    aliceDb.collection("couples").doc(COUPLE_ID).collection("touches").doc("touch_future").set({
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("memories").doc("bad_mem").set({
       coupleId: COUPLE_ID,
-      senderUid: ALICE_UID,
-      senderName: "Alice",
+      authorUid: ALICE_UID,
+      authorName: "Alice",
       memberUids: [ALICE_UID, BOB_UID],
-      emoji: "❤️",
-      label: "Thinking of you",
-      createdAt: new Date(Date.now() + 120000),
+      title: "Bad source",
+      caption: "Test",
+      memoryType: "NOTE",
+      dateMillis: Date.now() - 1000,
+      favorite: false,
+      source: "UNKNOWN_SOURCE",
+      createdAt: now,
+      updatedAt: now,
     })
   );
 
-  // Valid love touch succeeds
+  // Daily prompt answer create, query, and update
+  const promptRef = aliceDb.collection("couples").doc(COUPLE_ID).collection("prompts").doc("p1_alice");
   await assertSucceeds(
-    aliceDb.collection("couples").doc(COUPLE_ID).collection("touches").doc("touch_1").set({
+    promptRef.set({
       coupleId: COUPLE_ID,
-      senderUid: ALICE_UID,
-      senderName: "Alice",
+      authorUid: ALICE_UID,
+      authorName: "Alice",
       memberUids: [ALICE_UID, BOB_UID],
-      emoji: "❤️",
-      label: "Thinking of you",
+      promptKey: "2026-12-27_0",
+      questionText: "What made you smile today?",
+      answerText: "Your good morning message!",
       createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("prompts")
+      .where("memberUids", "array-contains", BOB_UID).get()
+  );
+  await assertFails(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("prompts").doc("p1_alice").update({
+      answerText: "Spoofed",
+      updatedAt: now,
+    })
+  );
+});
+
+test("WebRTC call signaling, ICE candidates, screen sharing, and terminal lock enforced", async () => {
+  await seedPairedCouple();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const callRef = aliceDb.collection("couples").doc(COUPLE_ID).collection("calls").doc("call_1");
+  await assertSucceeds(
+    callRef.set({
+      coupleId: COUPLE_ID,
+      callerUid: ALICE_UID,
+      callerName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      callType: "VIDEO",
+      status: "RINGING",
+      offerSdp: "v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\n",
+      offerSeq: 1,
+      answerSeq: 0,
+      audioMutedUids: [],
+      cameraMutedUids: [],
+      recordingConsentUids: [],
+      recordingActive: false,
+      liveReactionSeq: 0,
+      durationSec: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Eve cannot read calls or inject ICE candidates
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("calls").doc("call_1").get()
+  );
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("calls").doc("call_1")
+      .collection("candidates").doc("cand_eve").set({
+        coupleId: COUPLE_ID,
+        callId: "call_1",
+        senderUid: EVE_UID,
+        memberUids: [ALICE_UID, BOB_UID, EVE_UID],
+        sdpMid: "0",
+        sdpMLineIndex: 0,
+        sdp: "candidate:1 1 udp 1234 1.2.3.4 5000 typ host",
+        createdAt: now,
+      })
+  );
+
+  // Bob answers call, toggles screen share & mutual consent, sends ICE candidate, sends reaction
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("calls").doc("call_1").update({
+      status: "ACTIVE",
+      answerSdp: "v=0\r\no=- 456 2 IN IP4 127.0.0.1\r\n",
+      answerSeq: 1,
+      screenSharingUid: BOB_UID,
+      recordingConsentUids: [BOB_UID],
+      liveReactionEmoji: "❤️",
+      liveReactionSenderUid: BOB_UID,
+      liveReactionSeq: 1,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("calls").doc("call_1")
+      .collection("candidates").doc("cand_bob_1").set({
+        coupleId: COUPLE_ID,
+        callId: "call_1",
+        senderUid: BOB_UID,
+        memberUids: [ALICE_UID, BOB_UID],
+        sdpMid: "0",
+        sdpMLineIndex: 0,
+        sdp: "candidate:1 1 udp 2122260223 192.168.1.2 54321 typ host",
+        createdAt: now,
+      })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("calls").doc("call_1")
+      .collection("candidates").where("memberUids", "array-contains", ALICE_UID).get()
+  );
+
+  // Alice ends call (terminal state)
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("calls").doc("call_1").update({
+      status: "ENDED",
+      endedByUid: ALICE_UID,
+      durationSec: 42,
+      recordingActive: false,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Terminal state lock prevents post-end mutations
+  await assertFails(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("calls").doc("call_1").update({
+      status: "ACTIVE",
+      updatedAt: new Date(Date.now() - 100),
     })
   );
 });

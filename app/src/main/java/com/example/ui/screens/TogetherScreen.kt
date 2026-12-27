@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MusicNote
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -68,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.ActivityDetectionHelper
 import com.example.data.ActivityMode
+import com.example.data.CallType
 import com.example.data.CoupleMember
 import com.example.data.CoupleSpace
 import com.example.data.InstalledAppOption
@@ -93,7 +96,9 @@ fun TogetherScreen(
     couple: CoupleSpace?,
     me: CoupleMember?,
     partner: CoupleMember?,
+    partnerDisplayName: String,
     localPrefs: LocalPrefs,
+    onStartCall: (CallType) -> Unit,
     onUpdateLocation: (Double, Double) -> Unit,
     onClearLocation: () -> Unit,
     onUpdateActivity: (label: String, appName: String, mode: ActivityMode) -> Unit,
@@ -175,7 +180,10 @@ fun TogetherScreen(
         }
     }
 
-    RomanticGlowBackground(modifier = modifier.fillMaxSize()) {
+    RomanticGlowBackground(
+        pattern = localPrefs.chatBackgroundPattern,
+        modifier = modifier.fillMaxSize()
+    ) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize().widthIn(max = 640.dp),
@@ -190,7 +198,7 @@ fun TogetherScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "Independent, opt-in live location & activity sharing.",
+                            text = "Independent, opt-in live location, mood & activity sharing.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -200,11 +208,15 @@ fun TogetherScreen(
                 if (couple == null) {
                     item { PairingRequiredCard(onOpenUsTab = onOpenUsTab) }
                 } else {
-                    // Partner live overview card
+                    // Partner live overview card with mood + quick calls
                     item {
                         val locFresh = partner?.isLocationFresh() == true
                         val myLocFresh = me?.isLocationFresh() == true
                         val actFresh = partner?.isActivityFresh() == true
+                        val meLat = me?.latitude
+                        val meLon = me?.longitude
+                        val pLat = partner?.latitude
+                        val pLon = partner?.longitude
 
                         Card(
                             modifier = Modifier.fillMaxWidth(),
@@ -222,19 +234,20 @@ fun TogetherScreen(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     PartnerAvatar(
-                                        name = partner?.displayName ?: "Partner",
+                                        name = if (partner != null) partnerDisplayName else "Partner",
                                         avatarBase64 = partner?.avatarBase64,
                                         size = 52.dp
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = partner?.displayName ?: "Waiting for partner",
+                                            text = if (partner != null) partnerDisplayName else "Waiting for partner",
                                             style = MaterialTheme.typography.titleLarge,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
                                             text = when {
-                                                actFresh -> partner?.activityLabel ?: ""
+                                                actFresh -> partner?.activityLabel.orEmpty()
+                                                !partner?.moodLabel.isNullOrBlank() -> "${partner?.moodEmoji ?: "♥"} Feeling ${partner?.moodLabel}"
                                                 partner != null -> "Not sharing an activity right now"
                                                 else -> "Join on the Us tab to see each other live"
                                             },
@@ -242,9 +255,23 @@ fun TogetherScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    if (couple.memberUids.size == 2) {
+                                        IconButton(
+                                            onClick = { onStartCall(CallType.AUDIO) },
+                                            modifier = Modifier.testTag("together_audio_call_button")
+                                        ) {
+                                            Icon(Icons.Rounded.Call, contentDescription = "Voice call", tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                        IconButton(
+                                            onClick = { onStartCall(CallType.VIDEO) },
+                                            modifier = Modifier.testTag("together_video_call_button")
+                                        ) {
+                                            Icon(Icons.Rounded.Videocam, contentDescription = "Video call", tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
                                 }
 
-                                if (locFresh && partner != null) {
+                                if (locFresh && pLat != null && pLon != null) {
                                     Surface(
                                         shape = RoundedCornerShape(16.dp),
                                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
@@ -257,12 +284,10 @@ fun TogetherScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
-                                                val headline = if (myLocFresh && me != null) {
-                                                    val km = MediaUtils.distanceKm(
-                                                        me.latitude!!, me.longitude!!,
-                                                        partner.latitude!!, partner.longitude!!
+                                                val headline = if (myLocFresh && meLat != null && meLon != null) {
+                                                    MediaUtils.formatDistance(
+                                                        MediaUtils.distanceKm(meLat, meLon, pLat, pLon)
                                                     )
-                                                    MediaUtils.formatDistance(km)
                                                 } else {
                                                     "Live location active"
                                                 }
@@ -283,7 +308,7 @@ fun TogetherScreen(
                                             IconButton(
                                                 onClick = {
                                                     val uri = Uri.parse(
-                                                        "geo:${partner.latitude},${partner.longitude}?q=${partner.latitude},${partner.longitude}(${Uri.encode(partner.displayName)})"
+                                                        "geo:$pLat,$pLon?q=$pLat,$pLon(${Uri.encode(partnerDisplayName)})"
                                                     )
                                                     runCatching {
                                                         context.startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -369,7 +394,7 @@ fun TogetherScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        val lastAge = me?.locationUpdatedAt?.toDate()?.time
+                                        val lastAge = me.locationUpdatedAt?.toDate()?.time
                                             ?.let { "Last sent ${MediaUtils.formatRelativeAge(it)}" }
                                             ?: "Sending…"
                                         Text(
@@ -528,7 +553,7 @@ fun TogetherScreen(
                         }
                     }
 
-                    // Automatic Foreground App Detection (Opt-In UsageStatsManager)
+                    // Automatic Foreground App Detection
                     item {
                         Card(
                             modifier = Modifier.fillMaxWidth(),

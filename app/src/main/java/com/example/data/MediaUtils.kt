@@ -99,6 +99,45 @@ object MediaUtils {
         CompressedMedia(encoded, "image/jpeg", name.take(120), rawLen)
     }
 
+    fun compressBitmapToBase64(
+        bitmap: Bitmap,
+        fileName: String = "call_moment_${System.currentTimeMillis()}.jpg",
+        maxEdgePx: Int = 720,
+        maxBase64Chars: Int = 220_000
+    ): Result<CompressedMedia> = runCatching {
+        val scale = minOf(
+            maxEdgePx.toFloat() / bitmap.width.coerceAtLeast(1),
+            maxEdgePx.toFloat() / bitmap.height.coerceAtLeast(1),
+            1f
+        )
+        val scaled = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else bitmap
+
+        var quality = 80
+        var encoded = ""
+        var rawLen = 0
+        while (quality >= 25) {
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            val jpeg = out.toByteArray()
+            rawLen = jpeg.size
+            encoded = Base64.encodeToString(jpeg, Base64.NO_WRAP)
+            if (encoded.length <= maxBase64Chars) break
+            quality -= 12
+        }
+        if (scaled !== bitmap) scaled.recycle()
+        if (encoded.length > maxBase64Chars) {
+            error("Snapshot exceeded compression budget.")
+        }
+        CompressedMedia(encoded, "image/jpeg", fileName.take(120), rawLen)
+    }
+
     fun readFileToBase64(
         context: Context,
         uri: Uri,

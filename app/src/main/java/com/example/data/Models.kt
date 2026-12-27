@@ -30,6 +30,19 @@ enum class MemoryType {
     }
 }
 
+enum class MemorySource(val label: String) {
+    MANUAL("Scrapbook"),
+    CALL_MANUAL("Call Moment"),
+    CALL_AUTO("Auto Call Moment"),
+    CHAT_MANUAL("Saved from Chat"),
+    CHAT_AUTO("Auto Chat Moment");
+
+    companion object {
+        fun fromRaw(raw: String?): MemorySource =
+            entries.firstOrNull { it.name == raw } ?: MANUAL
+    }
+}
+
 enum class DateType(val label: String) {
     ANNIVERSARY("Anniversary"),
     NEXT_MEETING("Next Meeting"),
@@ -47,6 +60,24 @@ enum class ActivityMode {
     companion object {
         fun fromRaw(raw: String): ActivityMode =
             entries.firstOrNull { it.name == raw } ?: OFF
+    }
+}
+
+enum class CallType {
+    AUDIO, VIDEO;
+
+    companion object {
+        fun fromRaw(raw: String?): CallType =
+            entries.firstOrNull { it.name == raw } ?: AUDIO
+    }
+}
+
+enum class CallStatus {
+    RINGING, ACTIVE, ENDED, DECLINED, MISSED;
+
+    companion object {
+        fun fromRaw(raw: String?): CallStatus =
+            entries.firstOrNull { it.name == raw } ?: ENDED
     }
 }
 
@@ -70,6 +101,8 @@ data class CoupleSpace(
     val createdBy: String = "",
     val memberUids: List<String> = emptyList(),
     val activeInviteCode: String? = null,
+    val spaceTitle: String? = null,
+    val spaceMotto: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -97,6 +130,9 @@ data class CoupleMember(
     val displayName: String = "",
     val avatarBase64: String? = null,
     val typing: Boolean = false,
+    val moodEmoji: String? = null,
+    val moodLabel: String? = null,
+    val moodUpdatedAt: Timestamp? = null,
     val locationSharingEnabled: Boolean = false,
     val latitude: Double? = null,
     val longitude: Double? = null,
@@ -160,10 +196,13 @@ data class MemoryItem(
     val durationSec: Long? = null,
     val dateMillis: Long = 0L,
     val favorite: Boolean = false,
+    val source: String? = null,
+    val sourceRefId: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val parsedType: MemoryType get() = MemoryType.fromRaw(memoryType)
+    val parsedSource: MemorySource get() = MemorySource.fromRaw(source)
 }
 
 @Keep
@@ -195,4 +234,66 @@ data class LoveTouch(
     val emoji: String = "",
     val label: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CallSession(
+    @DocumentId val id: String = "",
+    val coupleId: String = "",
+    val callerUid: String = "",
+    val callerName: String = "",
+    val memberUids: List<String> = emptyList(),
+    val callType: String = CallType.AUDIO.name,
+    val status: String = CallStatus.RINGING.name,
+    val offerSdp: String? = null,
+    val answerSdp: String? = null,
+    val offerSeq: Long = 0L,
+    val answerSeq: Long = 0L,
+    val screenSharingUid: String? = null,
+    val audioMutedUids: List<String> = emptyList(),
+    val cameraMutedUids: List<String> = emptyList(),
+    val recordingConsentUids: List<String> = emptyList(),
+    val recordingActive: Boolean = false,
+    val liveReactionEmoji: String? = null,
+    val liveReactionSenderUid: String? = null,
+    val liveReactionSeq: Long = 0L,
+    val endedByUid: String? = null,
+    val durationSec: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val parsedCallType: CallType get() = CallType.fromRaw(callType)
+    val parsedStatus: CallStatus get() = CallStatus.fromRaw(status)
+    fun isTerminal(): Boolean =
+        parsedStatus == CallStatus.ENDED || parsedStatus == CallStatus.DECLINED || parsedStatus == CallStatus.MISSED
+}
+
+@Keep
+@IgnoreExtraProperties
+data class IceCandidateDoc(
+    @DocumentId val id: String = "",
+    val coupleId: String = "",
+    val callId: String = "",
+    val senderUid: String = "",
+    val memberUids: List<String> = emptyList(),
+    val sdpMid: String = "",
+    val sdpMLineIndex: Long = 0L,
+    val sdp: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class DailyPromptAnswer(
+    @DocumentId val id: String = "",
+    val coupleId: String = "",
+    val authorUid: String = "",
+    val authorName: String = "",
+    val memberUids: List<String> = emptyList(),
+    val promptKey: String = "",
+    val questionText: String = "",
+    val answerText: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )
