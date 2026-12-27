@@ -142,6 +142,8 @@ fun MemoriesScreen(
     var showAddMemoryDialog by remember { mutableStateOf(false) }
     var showAddDateDialog by remember { mutableStateOf(false) }
     var zoomMemoryPhotoBase64 by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteMemory by remember { mutableStateOf<MemoryItem?>(null) }
+    var pendingDeleteDate by remember { mutableStateOf<SpecialDate?>(null) }
 
     val voicePlayer = remember(context) { VoiceNotePlayer(context) }
     var playingMemoryId by remember { mutableStateOf<String?>(null) }
@@ -261,7 +263,7 @@ fun MemoriesScreen(
                                         )
                                     },
                                     onToggleFavorite = { onToggleFavorite(mem) },
-                                    onDelete = { onDeleteMemory(mem.id) }
+                                    onDelete = { pendingDeleteMemory = mem }
                                 )
                             }
                         }
@@ -288,7 +290,7 @@ fun MemoriesScreen(
                             items(dates, key = { it.id }) { dateItem ->
                                 CountdownCard(
                                     dateItem = dateItem,
-                                    onDelete = { onDeleteSpecialDate(dateItem.id) }
+                                    onDelete = { pendingDeleteDate = dateItem }
                                 )
                             }
                         }
@@ -368,6 +370,44 @@ fun MemoriesScreen(
                 onAddSpecialDate(title, note, type, targetMillis, recurring) {
                     showAddDateDialog = false
                 }
+            }
+        )
+    }
+
+    pendingDeleteMemory?.let { mem ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteMemory = null },
+            title = { Text("Delete memory?") },
+            text = { Text("Remove \"${mem.title}\" from Our Moments? This can't be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteMemory(mem.id)
+                    pendingDeleteMemory = null
+                }) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteMemory = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingDeleteDate?.let { dateItem ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteDate = null },
+            title = { Text("Delete countdown?") },
+            text = { Text("Remove \"${dateItem.title}\" from your special dates?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteSpecialDate(dateItem.id)
+                    pendingDeleteDate = null
+                }) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteDate = null }) { Text("Cancel") }
             }
         )
     }
@@ -485,10 +525,10 @@ private fun CountdownCard(
     onDelete: () -> Unit
 ) {
     val days = MediaUtils.daysUntil(dateItem.targetDateMillis, dateItem.recurringYearly)
-    val badgeText = when {
-        days == 0L -> "Today!"
-        days > 0L -> "$days ${if (days == 1L) "day" else "days"}"
-        else -> "${-days}d ago"
+    val (badgeNumber, badgeUnit) = when {
+        days == 0L -> "Today" to "!"
+        days > 0L -> "$days" to if (days == 1L) "day left" else "days left"
+        else -> "${-days}" to "days ago"
     }
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -502,7 +542,7 @@ private fun CountdownCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(72.dp)
+                    .size(76.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(
                         Brush.linearGradient(
@@ -514,11 +554,22 @@ private fun CountdownCard(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = badgeText,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onPrimary
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = badgeNumber,
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        maxLines = 1
+                    )
+                    if (days != 0L) {
+                        Text(
+                            text = badgeUnit,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f),
+                            maxLines = 1
+                        )
+                    }
+                }
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(

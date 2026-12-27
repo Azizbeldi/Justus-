@@ -163,7 +163,7 @@ class CallSessionCoordinator(
                 resetSessionTracking()
                 suppressRenegotiation = true
                 val initOk = webRtcManager.initializePeerConnection(
-                    withCameraVideo = isVideo,
+                    withCameraVideo = false,
                     audioConfig = buildAudioConfig(),
                     speakerOn = isVideo
                 )
@@ -172,6 +172,15 @@ class CallSessionCoordinator(
                     webRtcManager.releasePeerResources()
                     onToast("Could not initialize call audio/video on this device.")
                     return@launch
+                }
+                val cameraStarted = if (isVideo) {
+                    val ok = webRtcManager.startCameraTrack()
+                    if (!ok) {
+                        onToast("Camera could not open — starting with voice only.")
+                    }
+                    ok
+                } else {
+                    false
                 }
                 val offerSdp = webRtcManager.createOfferSdp()
                 suppressRenegotiation = false
@@ -192,6 +201,13 @@ class CallSessionCoordinator(
                     offerSdp = offerSdp
                 ).onSuccess { callId ->
                     activeCallId = callId
+                    if (isVideo && !cameraStarted) {
+                        repository.updateCallControls(
+                            couple.id,
+                            callId,
+                            mapOf("cameraMutedUids" to FieldValue.arrayUnion(currentUserId))
+                        )
+                    }
                     _state.value = CallUiState(
                         activeCall = CallSession(
                             id = callId,
@@ -206,9 +222,9 @@ class CallSessionCoordinator(
                         isOutgoing = true,
                         connectionLabel = "Ringing ${partnerDisplayName()}…",
                         isSpeakerOn = isVideo,
-                        isCameraEnabled = isVideo
+                        isCameraEnabled = cameraStarted
                     )
-                    JustUsCallService.startCallForeground(appContext, partnerDisplayName(), isVideo)
+                    JustUsCallService.startCallForeground(appContext, partnerDisplayName(), cameraStarted)
                     subscribeToCall(couple.id, callId)
                     startCallTimer()
                 }.onFailure { err ->
@@ -239,7 +255,7 @@ class CallSessionCoordinator(
                 activeCallId = call.id
                 suppressRenegotiation = true
                 val initOk = webRtcManager.initializePeerConnection(
-                    withCameraVideo = withVideo,
+                    withCameraVideo = false,
                     audioConfig = buildAudioConfig(),
                     speakerOn = withVideo
                 )
@@ -249,6 +265,8 @@ class CallSessionCoordinator(
                     onToast("Could not initialize call audio/video on this device.")
                     return@launch
                 }
+                // Unified Plan: ALWAYS setRemoteDescription(OFFER) BEFORE attaching local camera track
+                // so callee reuses the offer's exact video transceiver instead of creating a second m-line.
                 val remoteOk = webRtcManager.setRemoteDescription(SessionDescription.Type.OFFER, offerSdp)
                 if (!remoteOk) {
                     suppressRenegotiation = false
@@ -257,6 +275,15 @@ class CallSessionCoordinator(
                     return@launch
                 }
                 lastAppliedOfferSeq = call.offerSeq
+                val cameraStarted = if (withVideo) {
+                    val ok = webRtcManager.startCameraTrack()
+                    if (!ok) {
+                        onToast("Camera could not open — answered with audio only.")
+                    }
+                    ok
+                } else {
+                    false
+                }
                 val answerSdp = webRtcManager.createAnswerSdp()
                 suppressRenegotiation = false
                 if (answerSdp.isNullOrBlank()) {
@@ -270,7 +297,8 @@ class CallSessionCoordinator(
                     isOutgoing = false,
                     connectionLabel = "Connecting…",
                     isSpeakerOn = withVideo,
-                    isCameraEnabled = withVideo
+                    isCameraEnabled = cameraStarted,
+                    hasRemoteVideo = webRtcManager.hasRemoteVideo.value
                 )
 
                 repository.answerCall(
@@ -279,14 +307,17 @@ class CallSessionCoordinator(
                     answerSdp = answerSdp,
                     answerSeq = call.offerSeq
                 ).onSuccess {
-                    if (!withVideo) {
-                        repository.updateCallControls(
-                            couple.id,
-                            call.id,
-                            mapOf("cameraMutedUids" to FieldValue.arrayUnion(currentUserId))
-                        )
+                    val camOp = if (cameraStarted) {
+                        FieldValue.arrayRemove(currentUserId)
+                    } else {
+                        FieldValue.arrayUnion(currentUserId)
                     }
-                    JustUsCallService.startCallForeground(appContext, partnerDisplayName(), withVideo)
+                    repository.updateCallControls(
+                        couple.id,
+                        call.id,
+                        mapOf("cameraMutedUids" to camOp)
+                    )
+                    JustUsCallService.startCallForeground(appContext, partnerDisplayName(), cameraStarted)
                     subscribeToCall(couple.id, call.id)
                     startCallTimer()
                 }.onFailure { err ->
@@ -370,7 +401,10 @@ class CallSessionCoordinator(
             )
         }
         if (nextEnabled) {
+            JustUsCallService.startCallForeground(appContext, partnerDisplayName(), isVideo = true)
             webRtcManager.setSpeakerphone(true)
+        } else {
+            JustUsCallService.startCallForeground(appContext, partnerDisplayName(), isVideo = _state.value.isScreenSharing)
         }
         scope.launch {
             val op = if (nextEnabled) FieldValue.arrayRemove(currentUserId) else FieldValue.arrayUnion(currentUserId)
@@ -659,6 +693,10 @@ class CallSessionCoordinator(
             suppressRenegotiation = false
         }
 
+        if (!partnerCameraMuted || partnerScreen) {
+            webRtcManager.syncRemoteVideoTracksFromTransceivers()
+        }
+
         // Both partners consented -> activate local audio moment recorder
         val shouldRecordNow = session.recordingActive && myConsent && partnerConsent
         if (shouldRecordNow && !wasRecordingActive) {
@@ -876,8 +914,12 @@ class CallSessionCoordinator(
             }
         },
         onRenegotiationNeededCallback = {
-            if (!suppressRenegotiation && !isNegotiating && _state.value.isConnected) {
-                val call = _state.value.activeCall ?: return@WebRtcCallManager
+            val activeSession = _state.value.activeCall
+            val canRenegotiate = activeCallId != null &&
+                activeSession != null &&
+                (activeSession.parsedStatus == CallStatus.ACTIVE || _state.value.isConnected)
+            if (!suppressRenegotiation && !isNegotiating && canRenegotiate) {
+                val call = activeSession
                 val couple = currentCouple ?: return@WebRtcCallManager
                 isNegotiating = true
                 scope.launch {

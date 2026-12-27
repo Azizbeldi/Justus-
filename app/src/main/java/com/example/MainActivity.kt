@@ -2,12 +2,15 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -126,6 +129,9 @@ private val JustUsTabs = listOf(
 class MainActivity : ComponentActivity() {
     private val pendingTab = mutableStateOf<String?>(null)
     private val pendingScreen = mutableStateOf<String?>(null)
+    private val isInPipModeState = mutableStateOf(false)
+    private var isCallActiveForPip = false
+    private var isVideoCallForPip = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -145,6 +151,15 @@ class MainActivity : ComponentActivity() {
                     localPrefs = localPrefs,
                     deepLinkTab = pendingTab.value,
                     deepLinkScreen = pendingScreen.value,
+                    isInPipMode = isInPipModeState.value,
+                    onUpdatePipState = { active, isVideo ->
+                        isCallActiveForPip = active
+                        isVideoCallForPip = isVideo
+                        updatePipParams()
+                    },
+                    onEnterPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && supportsPip()) {
+                        { enterCallPipMode() }
+                    } else null,
                     onConsumeDeepLink = {
                         pendingTab.value = null
                         pendingScreen.value = null
@@ -158,6 +173,48 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleDeepLinkIntent(intent)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (isCallActiveForPip && !isInPipModeState.value) {
+            enterCallPipMode()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipModeState.value = isInPictureInPictureMode
+    }
+
+    private fun supportsPip(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun buildPipParams(): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val ratio = if (isVideoCallForPip) Rational(9, 16) else Rational(4, 5)
+        val builder = PictureInPictureParams.Builder().setAspectRatio(ratio)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(isCallActiveForPip)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    private fun updatePipParams() {
+        if (!supportsPip()) return
+        val params = buildPipParams() ?: return
+        runCatching { setPictureInPictureParams(params) }
+    }
+
+    private fun enterCallPipMode() {
+        if (!supportsPip()) return
+        val params = buildPipParams() ?: return
+        runCatching { enterPictureInPictureMode(params) }
     }
 
     private fun handleDeepLinkIntent(intent: Intent?) {
@@ -181,6 +238,9 @@ private fun JustUsRoot(
     localPrefs: LocalPrefs,
     deepLinkTab: String?,
     deepLinkScreen: String?,
+    isInPipMode: Boolean,
+    onUpdatePipState: (active: Boolean, isVideo: Boolean) -> Unit,
+    onEnterPip: (() -> Unit)?,
     onConsumeDeepLink: () -> Unit,
     auth: FirebaseAuth = Firebase.auth
 ) {
@@ -188,6 +248,7 @@ private fun JustUsRoot(
     val user = currentUser
 
     if (user == null) {
+        LaunchedEffect(Unit) { onUpdatePipState(false, false) }
         AuthScreen(onAuthSuccess = { /* AuthStateListener drives navigation */ })
     } else {
         key(user.uid) {
@@ -197,6 +258,9 @@ private fun JustUsRoot(
                 localPrefs = localPrefs,
                 deepLinkTab = deepLinkTab,
                 deepLinkScreen = deepLinkScreen,
+                isInPipMode = isInPipMode,
+                onUpdatePipState = onUpdatePipState,
+                onEnterPip = onEnterPip,
                 onConsumeDeepLink = onConsumeDeepLink
             )
         }
@@ -210,6 +274,9 @@ private fun JustUsAuthenticatedShell(
     localPrefs: LocalPrefs,
     deepLinkTab: String?,
     deepLinkScreen: String?,
+    isInPipMode: Boolean,
+    onUpdatePipState: (active: Boolean, isVideo: Boolean) -> Unit,
+    onEnterPip: (() -> Unit)?,
     onConsumeDeepLink: () -> Unit
 ) {
     val context = LocalContext.current
@@ -260,6 +327,13 @@ private fun JustUsAuthenticatedShell(
 
     LaunchedEffect(couple, partner, localPrefs, profile?.displayName) {
         viewModel.syncCallContext(couple, partner, localPrefs)
+    }
+
+    val isCallActive = callState.activeCall != null
+    val isVideoLikeCall = callState.hasRemoteVideo &&
+        (!callState.partnerCameraMuted || callState.partnerScreenSharing)
+    LaunchedEffect(isCallActive, isVideoLikeCall) {
+        onUpdatePipState(isCallActive, isVideoLikeCall)
     }
 
     var selectedTab by rememberSaveable { mutableStateOf("Home") }
@@ -400,14 +474,15 @@ private fun JustUsAuthenticatedShell(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val useRail = maxWidth >= 600.dp
+        if (!isInPipMode) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useRail = maxWidth >= 600.dp
 
-            Scaffold(
-                contentWindowInsets = WindowInsets.safeDrawing,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                bottomBar = {
-                    if (!useRail && activeSubScreen == null) {
+                Scaffold(
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    bottomBar = {
+                        if (!useRail && activeSubScreen == null) {
                         NavigationBar {
                             JustUsTabs.forEach { tab ->
                                 val selected = selectedTab == tab.route
@@ -710,12 +785,13 @@ private fun JustUsAuthenticatedShell(
                 }
             }
         }
+        }
 
         CallExperienceLayer(
             callState = callState,
             partner = partner,
             partnerDisplayName = partnerDisplayName,
-            eglContext = if (callState.activeCall != null && !callState.isMinimized) {
+            eglContext = if (callState.activeCall != null && (!callState.isMinimized || isInPipMode)) {
                 viewModel.callCoordinator.eglContext
             } else {
                 null
@@ -736,6 +812,8 @@ private fun JustUsAuthenticatedShell(
             onSendReaction = viewModel::sendCallReaction,
             onSetMinimized = viewModel::setCallMinimized,
             onShowToast = viewModel::showToast,
+            isInPipMode = isInPipMode,
+            onEnterPip = onEnterPip,
             ringtoneStyle = localPrefs.ringtoneStyle,
             vibrationEnabled = localPrefs.vibrationEnabled
         )

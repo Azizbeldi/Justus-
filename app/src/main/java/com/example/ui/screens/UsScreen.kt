@@ -182,6 +182,7 @@ fun UsScreen(
     var draftPartnerNick by remember(localPrefs.partnerNickname) { mutableStateOf(localPrefs.partnerNickname) }
 
     var showTurnDialog by remember { mutableStateOf(false) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
     var draftTurnUrl by remember(localPrefs.turnServerUrl) { mutableStateOf(localPrefs.turnServerUrl) }
     var draftTurnUser by remember(localPrefs.turnUsername) { mutableStateOf(localPrefs.turnUsername) }
     var draftTurnPass by remember(localPrefs.turnCredential) { mutableStateOf(localPrefs.turnCredential) }
@@ -885,7 +886,7 @@ fun UsScreen(
                 // Sign Out Button
                 item {
                     OutlinedButton(
-                        onClick = onSignOut,
+                        onClick = { showSignOutConfirm = true },
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = MaterialTheme.colorScheme.error
                         ),
@@ -1026,6 +1027,25 @@ fun UsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showTurnDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showSignOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            title = { Text("Sign out of JustUs?") },
+            text = { Text("This will end any active call and clear your live location and activity status.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSignOutConfirm = false
+                    onSignOut()
+                }) {
+                    Text("Sign out", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutConfirm = false }) { Text("Cancel") }
             }
         )
     }

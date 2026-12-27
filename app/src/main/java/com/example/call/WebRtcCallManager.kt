@@ -13,6 +13,7 @@ import android.media.AudioManager
 import android.media.projection.MediaProjection
 import android.os.Build
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.WindowManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -185,6 +186,9 @@ class WebRtcCallManager(
     private var cameraTextureHelper: SurfaceTextureHelper? = null
     private var cameraVideoSource: VideoSource? = null
     private var cameraVideoTrack: VideoTrack? = null
+    private var cameraCaptureWidth: Int = 640
+    private var cameraCaptureHeight: Int = 480
+    private var cameraCaptureFps: Int = 24
 
     private var screenCapturer: ScreenCapturerAndroid? = null
     private var screenTextureHelper: SurfaceTextureHelper? = null
@@ -209,6 +213,8 @@ class WebRtcCallManager(
     private var audioMomentSampleListener: ((ByteArray, Int, Int) -> Unit)? = null
 
     companion object {
+        private const val TAG = "WebRtcCallManager"
+
         @Volatile
         private var factoryInitialized = false
         private val factoryLock = Any()
@@ -387,20 +393,48 @@ class WebRtcCallManager(
         }
 
         if (withCameraVideo) {
-            runCatching { startCameraTrackInternal() }
+            val camStarted = runCatching { startCameraTrackInternal() }.getOrDefault(false)
+            if (!camStarted) {
+                Log.w(TAG, "Camera failed to start during PeerConnection initialization")
+            }
         }
         return true
     }
 
     private fun attachRemoteVideoTrack(track: VideoTrack) {
-        if (remoteVideoTrack !== track) {
-            remoteVideoTrack?.removeSink(remoteVideoSink)
-            remoteVideoTrack = track
+        runCatching {
             track.setEnabled(true)
+            if (remoteVideoTrack !== track) {
+                remoteVideoTrack?.removeSink(remoteVideoSink)
+                remoteVideoTrack = track
+            }
+            track.removeSink(remoteVideoSink)
             track.addSink(remoteVideoSink)
+        }.onFailure {
+            Log.w(TAG, "Failed to attach remote video sink: ${it.localizedMessage}")
         }
         _hasRemoteVideo.value = true
         onRemoteVideoAvailable(true)
+    }
+
+    /**
+     * Unified Plan safety net: inspects transceivers after setRemoteDescription
+     * so remote video tracks are guaranteed enabled & attached to remoteVideoSink
+     * even if onTrack fired before the sink or track state stabilized.
+     */
+    fun syncRemoteVideoTracksFromTransceivers() {
+        val pc = peerConnection ?: return
+        runCatching {
+            val videoTransceiver = pc.transceivers.firstOrNull {
+                it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
+            }
+            val track = videoTransceiver?.receiver?.track()
+            if (track is VideoTrack && track.state() != MediaStreamTrack.State.ENDED) {
+                attachRemoteVideoTrack(track)
+            }
+        }.onFailure {
+            Log.w(TAG, "syncRemoteVideoTracksFromTransceivers failed: ${it.localizedMessage}")
+        }
     }
 
     fun startCameraTrack(): Boolean {
@@ -410,17 +444,44 @@ class WebRtcCallManager(
         return startCameraTrackInternal()
     }
 
+    private fun findVideoTransceiver(pc: PeerConnection): RtpTransceiver? =
+        runCatching {
+            pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+        }.getOrNull()
+
+    private fun ensureSendRecvDirection(pc: PeerConnection) {
+        val transceiver = findVideoTransceiver(pc) ?: return
+        runCatching {
+            if (transceiver.direction != RtpTransceiver.RtpTransceiverDirection.SEND_RECV) {
+                transceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+            }
+        }.onFailure {
+            Log.w(TAG, "Failed to update transceiver direction: ${it.localizedMessage}")
+        }
+    }
+
     private fun startCameraTrackInternal(): Boolean {
         val pcf = factory ?: return false
         val pc = peerConnection ?: return false
         if (cameraVideoTrack != null) {
             cameraVideoTrack?.setEnabled(true)
-            videoSender?.setTrack(cameraVideoTrack, false)
-            runCatching { cameraCapturer?.startCapture(720, 1280, 24) }
+            cameraVideoTrack?.removeSink(localVideoSink)
+            cameraVideoTrack?.addSink(localVideoSink)
+            bindLocalVideoTrackToTransceiver(pc, cameraVideoTrack!!)
+            runCatching { cameraCapturer?.startCapture(cameraCaptureWidth, cameraCaptureHeight, cameraCaptureFps) }
+                .onFailure { Log.w(TAG, "Resume camera capture warning: ${it.localizedMessage}") }
             return true
         }
         val eglCtx = getOrCreateEglBase()?.eglBaseContext ?: return false
-        val capturer = runCatching { createCameraCapturer() }.getOrNull() ?: return false
+        val selection = runCatching { createCameraCapturerWithFormat() }.getOrNull() ?: run {
+            Log.e(TAG, "No camera capturer available on device")
+            return false
+        }
+        val capturer = selection.capturer
+        cameraCaptureWidth = selection.width
+        cameraCaptureHeight = selection.height
+        cameraCaptureFps = selection.fps
+
         val texHelper = runCatching {
             SurfaceTextureHelper.create("CameraCaptureThread", eglCtx)
         }.getOrNull() ?: run {
@@ -434,9 +495,21 @@ class WebRtcCallManager(
         }
         val started = runCatching {
             capturer.initialize(texHelper, appContext, vSource.capturerObserver)
-            capturer.startCapture(720, 1280, 24)
+            capturer.startCapture(cameraCaptureWidth, cameraCaptureHeight, cameraCaptureFps)
             true
-        }.getOrDefault(false)
+        }.getOrElse { primaryErr ->
+            Log.w(TAG, "Primary camera capture (${cameraCaptureWidth}x${cameraCaptureHeight}@$cameraCaptureFps) failed: ${primaryErr.localizedMessage}, trying 640x480 fallback")
+            runCatching {
+                cameraCaptureWidth = 640
+                cameraCaptureHeight = 480
+                cameraCaptureFps = 24
+                capturer.startCapture(640, 480, 24)
+                true
+            }.getOrElse { fallbackErr ->
+                Log.e(TAG, "Fallback camera capture failed: ${fallbackErr.localizedMessage}")
+                false
+            }
+        }
         if (!started) {
             runCatching { capturer.dispose() }
             runCatching { texHelper.dispose() }
@@ -453,21 +526,44 @@ class WebRtcCallManager(
         cameraVideoSource = vSource
         cameraVideoTrack = vTrack
 
-        if (videoSender != null) {
-            videoSender?.setTrack(vTrack, false)
-        } else {
-            videoSender = pc.addTrack(vTrack, listOf("justus_stream"))
-        }
+        bindLocalVideoTrackToTransceiver(pc, vTrack)
         return true
     }
 
+    /**
+     * Reuses the existing Unified Plan video transceiver (critical when callee answers
+     * an incoming video offer after setRemoteDescription) so caller & callee share
+     * the exact same video m-line instead of spawning a second unmatched m-line.
+     */
+    private fun bindLocalVideoTrackToTransceiver(pc: PeerConnection, track: VideoTrack) {
+        val existingTransceiver = findVideoTransceiver(pc)
+        when {
+            videoSender != null -> {
+                runCatching { videoSender?.setTrack(track, false) }
+                ensureSendRecvDirection(pc)
+            }
+            existingTransceiver != null -> {
+                videoSender = existingTransceiver.sender
+                runCatching { existingTransceiver.sender.setTrack(track, false) }
+                ensureSendRecvDirection(pc)
+            }
+            else -> {
+                videoSender = pc.addTrack(track, listOf("justus_stream"))
+                ensureSendRecvDirection(pc)
+            }
+        }
+    }
+
     fun setCameraEnabled(enabled: Boolean): Boolean {
+        val pc = peerConnection
         if (enabled) {
             return if (cameraVideoTrack != null) {
                 cameraVideoTrack?.setEnabled(true)
-                if (!_isScreenSharing.value) {
-                    videoSender?.setTrack(cameraVideoTrack, false)
-                    runCatching { cameraCapturer?.startCapture(720, 1280, 24) }
+                if (!_isScreenSharing.value && pc != null) {
+                    cameraVideoTrack?.removeSink(localVideoSink)
+                    cameraVideoTrack?.addSink(localVideoSink)
+                    bindLocalVideoTrackToTransceiver(pc, cameraVideoTrack!!)
+                    runCatching { cameraCapturer?.startCapture(cameraCaptureWidth, cameraCaptureHeight, cameraCaptureFps) }
                 }
                 true
             } else {
@@ -571,21 +667,23 @@ class WebRtcCallManager(
         screenVideoTrack = vTrack
         _isScreenSharing.value = true
 
-        if (videoSender != null) {
-            videoSender?.setTrack(vTrack, false)
-        } else {
-            videoSender = pc.addTrack(vTrack, listOf("justus_stream"))
-        }
+        bindLocalVideoTrackToTransceiver(pc, vTrack)
         return true
     }
 
     fun stopScreenShare(restoreCamera: Boolean) {
         stopScreenShareInternal()
+        val pc = peerConnection
         if (restoreCamera && cameraVideoTrack != null) {
             cameraVideoTrack?.setEnabled(true)
+            cameraVideoTrack?.removeSink(localVideoSink)
             cameraVideoTrack?.addSink(localVideoSink)
-            videoSender?.setTrack(cameraVideoTrack, false)
-            runCatching { cameraCapturer?.startCapture(720, 1280, 24) }
+            if (pc != null) {
+                bindLocalVideoTrackToTransceiver(pc, cameraVideoTrack!!)
+            } else {
+                videoSender?.setTrack(cameraVideoTrack, false)
+            }
+            runCatching { cameraCapturer?.startCapture(cameraCaptureWidth, cameraCaptureHeight, cameraCaptureFps) }
         } else {
             cameraVideoTrack?.setEnabled(false)
         }
@@ -704,6 +802,7 @@ class WebRtcCallManager(
                 copy
             }
             queued.forEach { runCatching { pc.addIceCandidate(it) } }
+            syncRemoteVideoTracksFromTransceivers()
         }
         return ok
     }
@@ -731,7 +830,14 @@ class WebRtcCallManager(
         return null
     }
 
-    private fun createCameraCapturer(): VideoCapturer? {
+    private data class CameraCapturerSelection(
+        val capturer: VideoCapturer,
+        val width: Int,
+        val height: Int,
+        val fps: Int
+    )
+
+    private fun createCameraCapturerWithFormat(): CameraCapturerSelection? {
         val enumerator = if (Camera2Enumerator.isSupported(appContext)) {
             Camera2Enumerator(appContext)
         } else {
@@ -740,7 +846,35 @@ class WebRtcCallManager(
         val names = enumerator.deviceNames
         val front = names.firstOrNull { enumerator.isFrontFacing(it) }
         val chosen = front ?: names.firstOrNull() ?: return null
-        return enumerator.createCapturer(chosen, null)
+
+        val formats = runCatching { enumerator.getSupportedFormats(chosen) }.getOrNull().orEmpty()
+        val chosenFormat = formats
+            .filter { it.width in 480..1280 && it.height in 360..1280 }
+            .minByOrNull { kotlin.math.abs(it.width * it.height - 1280 * 720) }
+            ?: formats.firstOrNull()
+
+        val width = chosenFormat?.width ?: 1280
+        val height = chosenFormat?.height ?: 720
+        val maxFps = (chosenFormat?.framerate?.max ?: 30_000) / 1000
+        val fps = maxFps.coerceIn(15, 30)
+
+        val eventsHandler = object : CameraVideoCapturer.CameraEventsHandler {
+            override fun onCameraError(errorDescription: String?) {
+                Log.e(TAG, "Camera error: $errorDescription")
+            }
+            override fun onCameraDisconnected() {
+                Log.w(TAG, "Camera disconnected")
+            }
+            override fun onCameraFreezed(errorDescription: String?) {
+                Log.w(TAG, "Camera frozen: $errorDescription")
+            }
+            override fun onCameraOpening(cameraName: String?) = Unit
+            override fun onFirstFrameAvailable() = Unit
+            override fun onCameraClosed() = Unit
+        }
+
+        val capturer = enumerator.createCapturer(chosen, eventsHandler) ?: return null
+        return CameraCapturerSelection(capturer, width, height, fps)
     }
 
     fun releasePeerResources() {

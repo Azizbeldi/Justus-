@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PresentToAll
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.StopScreenShare
@@ -67,6 +69,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -126,13 +129,23 @@ fun CallExperienceLayer(
     onSendReaction: (String) -> Unit,
     onSetMinimized: (Boolean) -> Unit,
     onShowToast: (String) -> Unit,
+    isInPipMode: Boolean = false,
+    onEnterPip: (() -> Unit)? = null,
     ringtoneStyle: RingtoneStyle = RingtoneStyle.STARLIGHT,
     vibrationEnabled: Boolean = true
 ) {
     val incoming = callState.incomingCall
     val active = callState.activeCall
 
-    if (incoming != null && active == null) {
+    if (active != null && isInPipMode) {
+        PipCallScreen(
+            callState = callState,
+            partnerName = partnerDisplayName,
+            partnerAvatar = partner?.avatarBase64,
+            eglContext = eglContext,
+            remoteVideoSink = remoteVideoSink
+        )
+    } else if (incoming != null && active == null) {
         IncomingCallOverlay(
             call = incoming,
             partnerName = partnerDisplayName,
@@ -152,6 +165,7 @@ fun CallExperienceLayer(
             localVideoSink = localVideoSink,
             remoteVideoSink = remoteVideoSink,
             onMinimize = { onSetMinimized(true) },
+            onEnterPip = onEnterPip,
             onHangUp = onHangUp,
             onToggleMic = onToggleMic,
             onToggleSpeaker = onToggleSpeaker,
@@ -164,6 +178,98 @@ fun CallExperienceLayer(
             onSendReaction = onSendReaction,
             onShowToast = onShowToast
         )
+    }
+}
+
+@Composable
+private fun PipCallScreen(
+    callState: CallUiState,
+    partnerName: String,
+    partnerAvatar: String?,
+    eglContext: EglBase.Context?,
+    remoteVideoSink: VideoSink
+) {
+    val showRemoteVideo = callState.hasRemoteVideo &&
+        (!callState.partnerCameraMuted || callState.partnerScreenSharing) &&
+        eglContext != null
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFF201124), Color(0xFF0E0914))
+                )
+            )
+            .testTag("pip_call_screen"),
+        contentAlignment = Alignment.Center
+    ) {
+        if (showRemoteVideo && eglContext != null) {
+            WebRtcSurfaceView(
+                eglContext = eglContext,
+                sinkToBind = remoteVideoSink,
+                mirror = false,
+                isOverlay = false,
+                scalingType = RendererCommon.ScalingType.SCALE_ASPECT_FILL,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(12.dp)
+            ) {
+                PartnerAvatar(
+                    name = partnerName,
+                    avatarBase64 = partnerAvatar,
+                    size = 56.dp,
+                    borderColor = Color(0xFFFFB4C8)
+                )
+                Text(
+                    text = partnerName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 8.dp, start = 8.dp, end = 8.dp),
+            shape = RoundedCornerShape(50.dp),
+            color = Color.Black.copy(alpha = 0.62f)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (callState.isConnected) Color(0xFF4CAF50) else Color(0xFFFFCA28))
+                )
+                Text(
+                    text = callState.connectionLabel.ifBlank { "In call" },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (callState.isMicMuted) {
+                    Icon(
+                        imageVector = Icons.Rounded.MicOff,
+                        contentDescription = "Muted",
+                        tint = Color(0xFFFF8A80),
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -200,7 +306,18 @@ fun MinimizedCallFloatingBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                PartnerAvatar(name = partnerName, avatarBase64 = partnerAvatar, size = 38.dp)
+                Box(contentAlignment = Alignment.BottomEnd) {
+                    PartnerAvatar(name = partnerName, avatarBase64 = partnerAvatar, size = 40.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(11.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1F1629))
+                            .padding(2.dp)
+                            .clip(CircleShape)
+                            .background(if (callState.isConnected) Color(0xFF4CAF50) else Color(0xFFFFCA28))
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = partnerName,
@@ -213,7 +330,9 @@ fun MinimizedCallFloatingBar(
                         text = buildString {
                             append(callState.connectionLabel.ifBlank { "In call" })
                             if (callState.isScreenSharing) append(" • Sharing screen")
+                            else if (callState.partnerScreenSharing) append(" • Viewing screen")
                             else if (callState.isRecordingVoiceMoment) append(" • Rec ${callState.voiceRecordingSeconds}s")
+                            else if (callState.isCameraEnabled || (callState.hasRemoteVideo && !callState.partnerCameraMuted)) append(" • Video")
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFFE7B6C8),
@@ -473,6 +592,7 @@ private fun ActiveCallFullScreen(
     localVideoSink: VideoSink,
     remoteVideoSink: VideoSink,
     onMinimize: () -> Unit,
+    onEnterPip: (() -> Unit)?,
     onHangUp: () -> Unit,
     onToggleMic: () -> Unit,
     onToggleSpeaker: () -> Unit,
@@ -515,14 +635,21 @@ private fun ActiveCallFullScreen(
             )
             .testTag("active_call_screen")
     ) {
-        // Remote Video Surface
-        if (callState.hasRemoteVideo && !callState.partnerCameraMuted && eglContext != null) {
+        // Remote Video / Screen Share Surface
+        val showRemoteVideo = callState.hasRemoteVideo &&
+            (!callState.partnerCameraMuted || callState.partnerScreenSharing) &&
+            eglContext != null
+        if (showRemoteVideo && eglContext != null) {
             WebRtcSurfaceView(
                 eglContext = eglContext,
                 sinkToBind = remoteVideoSink,
                 mirror = false,
                 isOverlay = false,
-                scalingType = RendererCommon.ScalingType.SCALE_ASPECT_FIT,
+                scalingType = if (callState.partnerScreenSharing) {
+                    RendererCommon.ScalingType.SCALE_ASPECT_FIT
+                } else {
+                    RendererCommon.ScalingType.SCALE_ASPECT_FILL
+                },
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -645,20 +772,35 @@ private fun ActiveCallFullScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = onMinimize,
-                    colors = IconButtonDefaults.iconButtonColors(
-                        containerColor = Color.Black.copy(alpha = 0.42f),
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier.testTag("call_minimize_button")
-                ) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Minimize call")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onMinimize,
+                        colors = IconButtonDefaults.iconButtonColors(
+                            containerColor = Color.Black.copy(alpha = 0.42f),
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.testTag("call_minimize_button")
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Minimize call")
+                    }
+                    if (onEnterPip != null) {
+                        IconButton(
+                            onClick = onEnterPip,
+                            colors = IconButtonDefaults.iconButtonColors(
+                                containerColor = Color.Black.copy(alpha = 0.42f),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.testTag("call_pip_button")
+                        ) {
+                            Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Pop out call window")
+                        }
+                    }
                 }
 
                 Surface(
                     shape = RoundedCornerShape(50.dp),
-                    color = Color.Black.copy(alpha = 0.46f)
+                    color = Color.Black.copy(alpha = 0.46f),
+                    modifier = Modifier.weight(1f, fill = false).padding(horizontal = 6.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
@@ -920,6 +1062,7 @@ private fun CallToolPill(
 ) {
     Surface(
         modifier = Modifier
+            .heightIn(min = 48.dp)
             .clickable(enabled = enabled, onClick = onClick)
             .alpha(if (enabled) 1f else 0.45f)
             .testTag(testTag),
@@ -972,43 +1115,46 @@ private fun WebRtcSurfaceView(
     scalingType: RendererCommon.ScalingType,
     modifier: Modifier = Modifier
 ) {
-    val rendererHolder = remember { arrayOfNulls<SurfaceViewRenderer>(1) }
-    val initState = remember { booleanArrayOf(false) }
+    key(eglContext, sinkToBind, isOverlay) {
+        val rendererHolder = remember { arrayOfNulls<SurfaceViewRenderer>(1) }
+        val initState = remember { booleanArrayOf(false) }
 
-    DisposableEffect(sinkToBind) {
-        onDispose {
-            (sinkToBind as? SnapshotProxySink)?.clearDelegateIfMatches(rendererHolder[0])
-            if (initState[0]) {
-                runCatching { rendererHolder[0]?.release() }
-                initState[0] = false
+        DisposableEffect(Unit) {
+            onDispose {
+                (sinkToBind as? SnapshotProxySink)?.clearDelegateIfMatches(rendererHolder[0])
+                if (initState[0]) {
+                    runCatching { rendererHolder[0]?.release() }
+                    initState[0] = false
+                }
+                rendererHolder[0] = null
             }
-            rendererHolder[0] = null
         }
+
+        AndroidView(
+            modifier = modifier,
+            factory = { ctx ->
+                SurfaceViewRenderer(ctx).apply {
+                    runCatching {
+                        init(eglContext, null)
+                        initState[0] = true
+                        setScalingType(scalingType)
+                        setEnableHardwareScaler(true)
+                        setMirror(mirror)
+                        if (isOverlay) setZOrderMediaOverlay(true)
+                        rendererHolder[0] = this
+                        (sinkToBind as? SnapshotProxySink)?.setDelegate(this)
+                    }
+                }
+            },
+            update = { view ->
+                if (initState[0]) {
+                    runCatching {
+                        view.setScalingType(scalingType)
+                        view.setMirror(mirror)
+                        (sinkToBind as? SnapshotProxySink)?.setDelegate(view)
+                    }
+                }
+            }
+        )
     }
-
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            SurfaceViewRenderer(ctx).apply {
-                runCatching {
-                    init(eglContext, null)
-                    initState[0] = true
-                    setScalingType(scalingType)
-                    setEnableHardwareScaler(true)
-                    setMirror(mirror)
-                    if (isOverlay) setZOrderMediaOverlay(true)
-                    rendererHolder[0] = this
-                    (sinkToBind as? SnapshotProxySink)?.setDelegate(this)
-                }
-            }
-        },
-        update = { view ->
-            if (initState[0]) {
-                runCatching {
-                    view.setMirror(mirror)
-                    (sinkToBind as? SnapshotProxySink)?.setDelegate(view)
-                }
-            }
-        }
-    )
 }

@@ -140,14 +140,17 @@ fun DoodleCanvasScreen(
     var canvasSize by remember { mutableStateOf(IntSize(720, 480)) }
 
     val (bgHex, _) = CanvasBackgrounds[bgIndex]
-    val bgColor = remember(bgHex) { Color(android.graphics.Color.parseColor(bgHex)) }
+    val bgArgb = remember(bgHex) {
+        runCatching { android.graphics.Color.parseColor(bgHex) }.getOrDefault(android.graphics.Color.parseColor("#231521"))
+    }
+    val bgColor = remember(bgArgb) { Color(bgArgb) }
 
     fun renderCanvasToBase64(): String {
         val outW = 720
         val outH = 480
         val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(bmp)
-        canvas.drawColor(android.graphics.Color.parseColor(bgHex))
+        canvas.drawColor(bgArgb)
 
         val sx = if (canvasSize.width > 0) outW.toFloat() / canvasSize.width else 1f
         val sy = if (canvasSize.height > 0) outH.toFloat() / canvasSize.height else 1f
