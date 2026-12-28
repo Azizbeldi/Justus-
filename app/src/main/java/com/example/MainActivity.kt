@@ -25,6 +25,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -36,15 +41,22 @@ import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -87,6 +99,7 @@ import com.example.data.UiState
 import com.example.data.authStateFlow
 import com.example.data.performSafeSignOut
 import com.example.notifications.JustUsNotificationManager
+import com.example.notifications.NotificationDedupStore
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CallExperienceLayer
 import com.example.ui.screens.ChatScreen
@@ -129,6 +142,7 @@ private val JustUsTabs = listOf(
 class MainActivity : ComponentActivity() {
     private val pendingTab = mutableStateOf<String?>(null)
     private val pendingScreen = mutableStateOf<String?>(null)
+    private val pendingCallAcceptId = mutableStateOf<String?>(null)
     private val isInPipModeState = mutableStateOf(false)
     private var isCallActiveForPip = false
     private var isVideoCallForPip = false
@@ -151,11 +165,16 @@ class MainActivity : ComponentActivity() {
                     localPrefs = localPrefs,
                     deepLinkTab = pendingTab.value,
                     deepLinkScreen = pendingScreen.value,
+                    deepLinkAcceptCallId = pendingCallAcceptId.value,
                     isInPipMode = isInPipModeState.value,
                     onUpdatePipState = { active, isVideo ->
                         isCallActiveForPip = active
                         isVideoCallForPip = isVideo
                         updatePipParams()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            setShowWhenLocked(active)
+                            setTurnScreenOn(active)
+                        }
                     },
                     onEnterPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && supportsPip()) {
                         { enterCallPipMode() }
@@ -163,10 +182,21 @@ class MainActivity : ComponentActivity() {
                     onConsumeDeepLink = {
                         pendingTab.value = null
                         pendingScreen.value = null
+                        pendingCallAcceptId.value = null
                     }
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        NotificationDedupStore.isAppInForeground = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        NotificationDedupStore.isAppInForeground = false
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -221,6 +251,8 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         val tab = intent.getStringExtra(JustUsNotificationManager.EXTRA_OPEN_TAB)
         val screen = intent.getStringExtra(JustUsNotificationManager.EXTRA_OPEN_SCREEN)
+        val callAction = intent.getStringExtra(JustUsNotificationManager.EXTRA_CALL_ACTION)
+        val callId = intent.getStringExtra(JustUsNotificationManager.EXTRA_CALL_ID)
         if (!tab.isNullOrBlank()) {
             pendingTab.value = tab
             intent.removeExtra(JustUsNotificationManager.EXTRA_OPEN_TAB)
@@ -228,6 +260,11 @@ class MainActivity : ComponentActivity() {
         if (!screen.isNullOrBlank()) {
             pendingScreen.value = screen
             intent.removeExtra(JustUsNotificationManager.EXTRA_OPEN_SCREEN)
+        }
+        if (callAction == JustUsNotificationManager.CALL_ACTION_ACCEPT && !callId.isNullOrBlank()) {
+            pendingCallAcceptId.value = callId
+            intent.removeExtra(JustUsNotificationManager.EXTRA_CALL_ACTION)
+            intent.removeExtra(JustUsNotificationManager.EXTRA_CALL_ID)
         }
     }
 }
@@ -238,6 +275,7 @@ private fun JustUsRoot(
     localPrefs: LocalPrefs,
     deepLinkTab: String?,
     deepLinkScreen: String?,
+    deepLinkAcceptCallId: String?,
     isInPipMode: Boolean,
     onUpdatePipState: (active: Boolean, isVideo: Boolean) -> Unit,
     onEnterPip: (() -> Unit)?,
@@ -258,6 +296,7 @@ private fun JustUsRoot(
                 localPrefs = localPrefs,
                 deepLinkTab = deepLinkTab,
                 deepLinkScreen = deepLinkScreen,
+                deepLinkAcceptCallId = deepLinkAcceptCallId,
                 isInPipMode = isInPipMode,
                 onUpdatePipState = onUpdatePipState,
                 onEnterPip = onEnterPip,
@@ -274,6 +313,7 @@ private fun JustUsAuthenticatedShell(
     localPrefs: LocalPrefs,
     deepLinkTab: String?,
     deepLinkScreen: String?,
+    deepLinkAcceptCallId: String?,
     isInPipMode: Boolean,
     onUpdatePipState: (active: Boolean, isVideo: Boolean) -> Unit,
     onEnterPip: (() -> Unit)?,
@@ -325,15 +365,32 @@ private fun JustUsAuthenticatedShell(
         partner?.displayName?.ifBlank { "Partner" } ?: "Partner"
     }
 
+    LaunchedEffect(couple?.id) {
+        themePrefs.setLastCoupleId(couple?.id)
+    }
+
     LaunchedEffect(couple, partner, localPrefs, profile?.displayName) {
         viewModel.syncCallContext(couple, partner, localPrefs)
     }
 
     val isCallActive = callState.activeCall != null
+    val isCallOverlayVisible = (callState.activeCall != null && !callState.isMinimized) || callState.incomingCall != null
     val isVideoLikeCall = callState.hasRemoteVideo &&
         (!callState.partnerCameraMuted || callState.partnerScreenSharing)
-    LaunchedEffect(isCallActive, isVideoLikeCall) {
-        onUpdatePipState(isCallActive, isVideoLikeCall)
+    LaunchedEffect(isCallActive, isCallOverlayVisible, isVideoLikeCall) {
+        NotificationDedupStore.isCallOverlayVisible = isCallOverlayVisible
+        onUpdatePipState(isCallActive || callState.incomingCall != null, isVideoLikeCall)
+    }
+
+    LaunchedEffect(deepLinkAcceptCallId, callState.incomingCall?.id) {
+        if (!deepLinkAcceptCallId.isNullOrBlank() && callState.incomingCall != null) {
+            viewModel.acceptCallById(deepLinkAcceptCallId)
+            onConsumeDeepLink()
+        }
+    }
+
+    val unreadCount = remember(messages, currentUserId) {
+        messages.count { it.senderUid != currentUserId && currentUserId !in it.seenByUids }
     }
 
     var selectedTab by rememberSaveable { mutableStateOf("Home") }
@@ -483,25 +540,57 @@ private fun JustUsAuthenticatedShell(
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
                         if (!useRail && activeSubScreen == null) {
-                        NavigationBar {
-                            JustUsTabs.forEach { tab ->
-                                val selected = selectedTab == tab.route
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { selectedTab = tab.route },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = tab.label
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    .shadow(12.dp, RoundedCornerShape(30.dp), ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f), spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                shape = RoundedCornerShape(30.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                                tonalElevation = 6.dp
+                            ) {
+                                NavigationBar(
+                                    containerColor = Color.Transparent,
+                                    tonalElevation = 0.dp,
+                                    windowInsets = WindowInsets(0, 0, 0, 0),
+                                    modifier = Modifier.height(68.dp)
+                                ) {
+                                    JustUsTabs.forEach { tab ->
+                                        val selected = selectedTab == tab.route
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { selectedTab = tab.route },
+                                            icon = {
+                                                BadgedBox(
+                                                    badge = {
+                                                        if (tab.route == "Chat" && unreadCount > 0) {
+                                                            Badge {
+                                                                Text(if (unreadCount > 9) "9+" else "$unreadCount")
+                                                            }
+                                                        }
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                        contentDescription = tab.label,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                            },
+                                            label = { Text(tab.label) },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                selectedTextColor = MaterialTheme.colorScheme.primary
+                                            ),
+                                            modifier = Modifier.testTag("nav_${tab.route.lowercase()}")
                                         )
-                                    },
-                                    label = { Text(tab.label) },
-                                    modifier = Modifier.testTag("nav_${tab.route.lowercase()}")
-                                )
+                                    }
+                                }
                             }
                         }
                     }
-                }
             ) { innerPadding ->
                 Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                     if (useRail && activeSubScreen == null) {
@@ -759,6 +848,9 @@ private fun JustUsAuthenticatedShell(
                                     },
                                     onSetNotificationsEnabled = { enabled ->
                                         scope.launch { themePrefs.setNotificationsEnabled(enabled) }
+                                    },
+                                    onSetBackgroundAlertsEnabled = { enabled ->
+                                        scope.launch { themePrefs.setBackgroundAlertsEnabled(enabled) }
                                     },
                                     onSetVibrationEnabled = { enabled ->
                                         scope.launch { themePrefs.setVibrationEnabled(enabled) }

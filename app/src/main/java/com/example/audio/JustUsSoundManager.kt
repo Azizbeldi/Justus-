@@ -23,6 +23,9 @@ object JustUsSoundManager {
 
     private var activePlayer: MediaPlayer? = null
     private var activeRingtone: Ringtone? = null
+    private var ringbackJob: android.media.ToneGenerator? = null
+    private var ringbackLoopRunning = false
+    private var ringbackThread: Thread? = null
 
     fun ringtoneRawResId(context: Context, style: RingtoneStyle): Int? {
         val raw = style.rawName ?: return null
@@ -151,7 +154,49 @@ object JustUsSoundManager {
         }
     }
 
+    fun startRingtone(context: Context, style: RingtoneStyle, vibrate: Boolean) {
+        startIncomingRingtone(context, style, vibrate)
+    }
+
+    fun stopRingtone(context: Context? = null) {
+        stopPlayback(context)
+    }
+
+    /** Soft outgoing dial ringback tone (like WhatsApp/FaceTime) while waiting for partner to answer. */
+    fun startOutgoingRingback() {
+        stopOutgoingRingback()
+        ringbackLoopRunning = true
+        ringbackThread = Thread {
+            runCatching {
+                val tone = android.media.ToneGenerator(android.media.AudioManager.STREAM_VOICE_CALL, 38)
+                ringbackJob = tone
+                while (ringbackLoopRunning) {
+                    tone.startTone(android.media.ToneGenerator.TONE_SUP_RINGTONE, 1400)
+                    Thread.sleep(3600)
+                }
+                tone.stopTone()
+                tone.release()
+            }
+            ringbackJob = null
+        }.apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    fun stopOutgoingRingback() {
+        ringbackLoopRunning = false
+        runCatching { ringbackThread?.interrupt() }
+        ringbackThread = null
+        runCatching {
+            ringbackJob?.stopTone()
+            ringbackJob?.release()
+        }
+        ringbackJob = null
+    }
+
     fun stopPlayback(context: Context? = null) {
+        stopOutgoingRingback()
         runCatching {
             activePlayer?.stop()
             activePlayer?.release()

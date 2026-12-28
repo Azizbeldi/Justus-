@@ -30,7 +30,9 @@ import com.example.data.SpecialDate
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.friendlyFirestoreMessage
+import com.example.notifications.JustUsBackgroundSyncService
 import com.example.notifications.JustUsNotificationManager
+import com.example.notifications.NotificationDedupStore
 import com.example.widget.JustUsDoodleWidgetProvider
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -191,12 +193,16 @@ class JustUsViewModel(
                             val callerLabel = activeLocalPrefs.partnerNickname.ifBlank {
                                 incoming.callerName.ifBlank { activePartnerName }
                             }
-                            JustUsNotificationManager.showIncomingCallNotification(
-                                context = appContext,
-                                partnerName = callerLabel,
-                                callType = incoming.parsedCallType,
-                                prefs = activeLocalPrefs
-                            )
+                            if (NotificationDedupStore.markCallNotified(appContext, incoming.id)) {
+                                JustUsNotificationManager.showIncomingCallNotification(
+                                    context = appContext,
+                                    partnerName = callerLabel,
+                                    callType = incoming.parsedCallType,
+                                    prefs = activeLocalPrefs,
+                                    coupleId = currentCouple()?.id,
+                                    callId = incoming.id
+                                )
+                            }
                         }
                     } else if (lastRingingCallId != null) {
                         lastRingingCallId = null
@@ -209,6 +215,7 @@ class JustUsViewModel(
                 val list = (state as? UiState.Success)?.data ?: return@collect
                 if (!messagesBaselineReady) {
                     knownMessageIds.addAll(list.map { it.id })
+                    list.lastOrNull()?.id?.let { NotificationDedupStore.markMessageSeen(appContext, it) }
                     messagesBaselineReady = true
                     return@collect
                 }
@@ -216,22 +223,25 @@ class JustUsViewModel(
                 knownMessageIds.addAll(list.map { it.id })
                 if (!isChatVisible && newPartnerMsgs.isNotEmpty()) {
                     val newest = newPartnerMsgs.last()
-                    val preview = when (newest.parsedType) {
-                        MessageType.IMAGE -> "Sent a photo 📷"
-                        MessageType.VOICE -> "Sent a voice note 🎤"
-                        MessageType.FILE -> newest.fileName ?: "Sent a file"
-                        else -> newest.body
+                    if (NotificationDedupStore.markMessageSeen(appContext, newest.id)) {
+                        val preview = when (newest.parsedType) {
+                            MessageType.IMAGE -> "Sent a photo 📷"
+                            MessageType.VOICE -> "Sent a voice note 🎤"
+                            MessageType.FILE -> newest.fileName ?: "Sent a file"
+                            else -> newest.body
+                        }
+                        val senderLabel = activeLocalPrefs.partnerNickname.ifBlank {
+                            newest.senderName.ifBlank { activePartnerName }
+                        }
+                        JustUsNotificationManager.showMessageNotification(
+                            context = appContext,
+                            partnerName = senderLabel,
+                            preview = preview,
+                            isLoveNote = newest.parsedType == MessageType.LOVE_NOTE,
+                            prefs = activeLocalPrefs,
+                            coupleId = currentCouple()?.id
+                        )
                     }
-                    val senderLabel = activeLocalPrefs.partnerNickname.ifBlank {
-                        newest.senderName.ifBlank { activePartnerName }
-                    }
-                    JustUsNotificationManager.showMessageNotification(
-                        context = appContext,
-                        partnerName = senderLabel,
-                        preview = preview,
-                        isLoveNote = newest.parsedType == MessageType.LOVE_NOTE,
-                        prefs = activeLocalPrefs
-                    )
                 }
             }
         }
@@ -240,12 +250,13 @@ class JustUsViewModel(
                 val list = (state as? UiState.Success)?.data ?: return@collect
                 if (!touchesBaselineReady) {
                     knownTouchIds.addAll(list.map { it.id })
+                    list.firstOrNull()?.id?.let { NotificationDedupStore.markTouchSeen(appContext, it) }
                     touchesBaselineReady = true
                     return@collect
                 }
                 val newestPartnerTouch = list.firstOrNull { it.id !in knownTouchIds && it.senderUid != currentUserId }
                 knownTouchIds.addAll(list.map { it.id })
-                if (newestPartnerTouch != null) {
+                if (newestPartnerTouch != null && NotificationDedupStore.markTouchSeen(appContext, newestPartnerTouch.id)) {
                     val senderLabel = activeLocalPrefs.partnerNickname.ifBlank {
                         newestPartnerTouch.senderName.ifBlank { activePartnerName }
                     }
@@ -267,12 +278,13 @@ class JustUsViewModel(
                 val ts = doodle.updatedAt?.toDate()?.time ?: 0L
                 if (!doodleBaselineReady) {
                     lastDoodleTimestampMs = ts
+                    NotificationDedupStore.markDoodleTimestampSeen(appContext, ts)
                     doodleBaselineReady = true
                     return@collect
                 }
                 if (ts > lastDoodleTimestampMs) {
                     lastDoodleTimestampMs = ts
-                    if (doodle.authorUid != currentUserId) {
+                    if (doodle.authorUid != currentUserId && NotificationDedupStore.markDoodleTimestampSeen(appContext, ts)) {
                         val senderLabel = activeLocalPrefs.partnerNickname.ifBlank {
                             doodle.authorName.ifBlank { activePartnerName }
                         }
@@ -290,7 +302,11 @@ class JustUsViewModel(
             games.collect { state ->
                 val list = (state as? UiState.Success)?.data ?: return@collect
                 if (!gamesBaselineReady) {
-                    list.forEach { g -> lastGameUpdateMs[g.id] = g.updatedAt?.toDate()?.time ?: 0L }
+                    list.forEach { g ->
+                        val ts = g.updatedAt?.toDate()?.time ?: 0L
+                        lastGameUpdateMs[g.id] = ts
+                        NotificationDedupStore.markGameTimestampSeen(appContext, ts)
+                    }
                     gamesBaselineReady = true
                     return@collect
                 }
@@ -299,7 +315,10 @@ class JustUsViewModel(
                     val prev = lastGameUpdateMs[game.id] ?: 0L
                     if (ts > prev) {
                         lastGameUpdateMs[game.id] = ts
-                        if (game.lastMoveByUid != null && game.lastMoveByUid != currentUserId) {
+                        if (game.lastMoveByUid != null &&
+                            game.lastMoveByUid != currentUserId &&
+                            NotificationDedupStore.markGameTimestampSeen(appContext, ts)
+                        ) {
                             val label = when (game.parsedType) {
                                 GameType.TIC_TAC_TOE -> if (game.parsedStatus == GameStatus.FINISHED) "Tic-Tac-Toe round finished!" else "Your turn in Heart Tic-Tac-Toe!"
                                 GameType.WOULD_YOU_RATHER -> "Made a pick in Would You Rather!"
@@ -323,6 +342,8 @@ class JustUsViewModel(
         activePartnerName = localPrefs.partnerNickname.ifBlank {
             partner?.displayName?.ifBlank { "Partner" } ?: "Partner"
         }
+        NotificationDedupStore.savePartnerName(appContext, activePartnerName)
+        NotificationDedupStore.activeCoupleId = couple?.id
         JustUsNotificationManager.ensureChannels(appContext, localPrefs)
         callCoordinator.updateContext(
             couple = couple,
@@ -330,10 +351,19 @@ class JustUsViewModel(
             partner = partner,
             localPrefs = localPrefs
         )
+        if (couple != null && localPrefs.backgroundAlertsEnabled && localPrefs.notificationsEnabled) {
+            JustUsBackgroundSyncService.start(appContext, couple.id)
+        } else {
+            JustUsBackgroundSyncService.stop(appContext)
+        }
     }
 
     fun setChatVisible(visible: Boolean) {
         isChatVisible = visible
+        NotificationDedupStore.isChatTabVisible = visible
+        if (visible) {
+            JustUsNotificationManager.cancelChatNotification(appContext)
+        }
     }
 
     private fun <T> Flow<T>.toUiStateFlow(fallbackError: String): StateFlow<UiState<T>> =
@@ -903,6 +933,7 @@ class JustUsViewModel(
 
     fun startCall(callType: CallType) = callCoordinator.startOutgoingCall(callType)
     fun acceptCall(call: CallSession, withVideo: Boolean) = callCoordinator.acceptIncomingCall(call, withVideo)
+    fun acceptCallById(callId: String) = callCoordinator.acceptIncomingCallById(callId)
     fun declineCall(call: CallSession) = callCoordinator.declineIncomingCall(call)
     fun hangUpCall() = callCoordinator.hangUp()
     fun toggleMicMute() = callCoordinator.toggleMicMute()
@@ -921,7 +952,10 @@ class JustUsViewModel(
     }
 
     suspend fun clearSharingBeforeSignOut() {
+        JustUsBackgroundSyncService.stop(appContext)
         JustUsNotificationManager.cancelIncomingCallNotification(appContext)
+        JustUsNotificationManager.cancelChatNotification(appContext)
+        NotificationDedupStore.clearOnSignOut(appContext)
         callCoordinator.teardownForSignOut()
         repository.clearAllSharingOnSignOut(currentCouple()?.id)
     }

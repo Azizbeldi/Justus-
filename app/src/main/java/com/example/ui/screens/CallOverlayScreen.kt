@@ -19,9 +19,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -81,7 +84,9 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -625,46 +630,94 @@ private fun ActiveCallFullScreen(
         }
     }
 
-    Box(
+    // WhatsApp/Instagram video UX: tap anywhere to toggle controls, drag local PiP, tap PiP to swap feeds
+    var controlsVisible by remember { mutableStateOf(true) }
+    var swapLocalAndRemote by remember { mutableStateOf(false) }
+    var pipOffsetX by remember { mutableStateOf(0f) }
+    var pipOffsetY by remember { mutableStateOf(0f) }
+    val hasLocalFeed = (callState.isCameraEnabled || callState.isScreenSharing) && eglContext != null
+    val showRemoteVideo = callState.hasRemoteVideo &&
+        (!callState.partnerCameraMuted || callState.partnerScreenSharing) &&
+        eglContext != null
+    val effectiveSwap = swapLocalAndRemote && showRemoteVideo && hasLocalFeed
+
+    val ringPulse = rememberInfiniteTransition(label = "call_ring_pulse")
+    val ringScale by ringPulse.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.2f,
+        animationSpec = infiniteRepeatable(tween(1200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "call_ring_scale"
+    )
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF19101D), Color(0xFF0E0B14), Color(0xFF07060B))
+                    listOf(Color(0xFF1E0F1D), Color(0xFF0E0B14), Color(0xFF06050A))
                 )
             )
+            .clickable(
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() }
+            ) {
+                if (showRemoteVideo || hasLocalFeed) {
+                    controlsVisible = !controlsVisible
+                }
+            }
             .testTag("active_call_screen")
     ) {
-        // Remote Video / Screen Share Surface
-        val showRemoteVideo = callState.hasRemoteVideo &&
-            (!callState.partnerCameraMuted || callState.partnerScreenSharing) &&
-            eglContext != null
-        if (showRemoteVideo && eglContext != null) {
+        val density = LocalDensity.current
+        val maxDragX = with(density) { (maxWidth - 136.dp).coerceAtLeast(0.dp).toPx() }
+        val maxDragY = with(density) { (maxHeight - 280.dp).coerceAtLeast(0.dp).toPx() }
+
+        // Full-Screen Main Video / Screen Share Surface (supports tap-to-swap!)
+        if ((showRemoteVideo || effectiveSwap) && eglContext != null) {
+            val mainSink = if (effectiveSwap) localVideoSink else remoteVideoSink
+            val mainMirror = if (effectiveSwap) (!callState.isScreenSharing && callState.isFrontCamera) else false
+            val mainFit = if (effectiveSwap) {
+                if (callState.isScreenSharing) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL
+            } else {
+                if (callState.partnerScreenSharing) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_FILL
+            }
             WebRtcSurfaceView(
                 eglContext = eglContext,
-                sinkToBind = remoteVideoSink,
-                mirror = false,
+                sinkToBind = mainSink,
+                mirror = mainMirror,
                 isOverlay = false,
-                scalingType = if (callState.partnerScreenSharing) {
-                    RendererCommon.ScalingType.SCALE_ASPECT_FIT
-                } else {
-                    RendererCommon.ScalingType.SCALE_ASPECT_FILL
-                },
+                scalingType = mainFit,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            // Audio / Avatar Focus View
+            // Audio / Outgoing / Avatar Focus View with soft pulsing rings
             Column(
                 modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                PartnerAvatar(
-                    name = partnerName,
-                    avatarBase64 = partnerAvatar,
-                    size = 124.dp,
-                    borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
-                )
-                Spacer(Modifier.height(18.dp))
+                Box(contentAlignment = Alignment.Center) {
+                    if (!callState.isConnected) {
+                        Box(
+                            modifier = Modifier
+                                .size(176.dp)
+                                .scale(ringScale)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(148.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.24f))
+                        )
+                    }
+                    PartnerAvatar(
+                        name = partnerName,
+                        avatarBase64 = partnerAvatar,
+                        size = 124.dp,
+                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.78f)
+                    )
+                }
+                Spacer(Modifier.height(20.dp))
                 Text(
                     text = partnerName,
                     style = MaterialTheme.typography.headlineLarge,
@@ -695,36 +748,59 @@ private fun ActiveCallFullScreen(
             }
         }
 
-        // Local Camera / Screen Share PiP Preview
-        if ((callState.isCameraEnabled || callState.isScreenSharing) && eglContext != null) {
+        // Draggable Corner PiP Video Preview (tap to swap local/remote!)
+        if (hasLocalFeed && eglContext != null) {
+            val pipSink = if (effectiveSwap) remoteVideoSink else localVideoSink
+            val pipMirror = if (effectiveSwap) false else (!callState.isScreenSharing && callState.isFrontCamera)
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .safeDrawingPadding()
-                    .padding(top = 72.dp, end = 16.dp)
-                    .size(width = 108.dp, height = 152.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .border(1.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                    .padding(top = 74.dp, end = 16.dp)
+                    .offset { IntOffset(pipOffsetX.roundToInt(), pipOffsetY.roundToInt()) }
+                    .pointerInput(maxDragX, maxDragY) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            pipOffsetX = (pipOffsetX + dragAmount.x).coerceIn(-maxDragX, 0f)
+                            pipOffsetY = (pipOffsetY + dragAmount.y).coerceIn(0f, maxDragY)
+                        }
+                    }
+                    .clickable {
+                        if (showRemoteVideo) {
+                            swapLocalAndRemote = !swapLocalAndRemote
+                        }
+                    }
+                    .size(width = 112.dp, height = 158.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
                     .background(Color.Black)
+                    .testTag("call_local_pip")
             ) {
                 WebRtcSurfaceView(
                     eglContext = eglContext,
-                    sinkToBind = localVideoSink,
-                    mirror = !callState.isScreenSharing,
+                    sinkToBind = pipSink,
+                    mirror = pipMirror,
                     isOverlay = true,
                     scalingType = RendererCommon.ScalingType.SCALE_ASPECT_FILL,
                     modifier = Modifier.fillMaxSize()
                 )
-                if (callState.isScreenSharing) {
+                val badge = when {
+                    effectiveSwap -> partnerName
+                    callState.isScreenSharing -> "Screen"
+                    else -> null
+                }
+                if (badge != null) {
                     Surface(
                         modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp),
                         shape = RoundedCornerShape(50.dp),
-                        color = Color.Black.copy(alpha = 0.72f)
+                        color = Color.Black.copy(alpha = 0.68f)
                     ) {
                         Text(
-                            text = "Screen",
+                            text = badge,
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
@@ -759,9 +835,14 @@ private fun ActiveCallFullScreen(
         }
 
         // Top Bar (Minimize, Status, Auto-moment indicator, Flip Camera)
+        AnimatedVisibility(
+            visible = controlsVisible || (!showRemoteVideo && !hasLocalFeed),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+        ) {
         Column(
             modifier = Modifier
-                .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .safeDrawingPadding()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -915,11 +996,17 @@ private fun ActiveCallFullScreen(
                 }
             }
         }
+        }
 
         // Bottom Controls Dock
+        AnimatedVisibility(
+            visible = controlsVisible || (!showRemoteVideo && !hasLocalFeed),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+        ) {
         Column(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .safeDrawingPadding()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -1047,6 +1134,7 @@ private fun ActiveCallFullScreen(
                     }
                 }
             }
+        }
         }
     }
 }

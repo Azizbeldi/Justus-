@@ -554,3 +554,36 @@ test("Now playing music, shared doodles widget, and real-time mini-games enforce
   );
 });
 
+test("Couple members can read non-existent subcollection docs before create while outsiders are denied", async () => {
+  await seedPairedCouple();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+
+  // Member checks existence before first write (must succeed, not PERMISSION_DENIED)
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("doodles").doc("latest").get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("games").doc("tic_tac_toe").get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("prompts").doc("daily_alice").get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("memories").doc("call_auto_1").get()
+  );
+
+  // Outsider is still denied even when doc does not exist
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("doodles").doc("latest").get()
+  );
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("games").doc("tic_tac_toe").get()
+  );
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("prompts").doc("daily_alice").get()
+  );
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("memories").doc("call_auto_1").get()
+  );
+});

@@ -296,7 +296,7 @@ service cloud.firestore {
 
     // --- 2. Private Two-Person Couple Space ---
     match /couples/{coupleId} {
-      allow get: if isSignedIn() && isValidId(coupleId) && request.auth.uid in existing().memberUids;
+      allow get: if isSignedIn() && isValidId(coupleId) && resource != null && request.auth.uid in existing().memberUids;
       allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
 
       allow create: if isSignedIn() &&
@@ -338,7 +338,7 @@ service cloud.firestore {
 
       // --- 3. Partner Members (live profile, mood, typing, location, activity) ---
       match /members/{memberUid} {
-        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(memberUid) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(memberUid) && (isCoupleMember(coupleId) || (resource != null && request.auth.uid in existing().memberUids));
         allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
 
         allow create: if isSignedIn() &&
@@ -373,7 +373,7 @@ service cloud.firestore {
 
       // --- 4. Private Chat Messages ---
       match /messages/{messageId} {
-        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(messageId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(messageId) && (isCoupleMember(coupleId) || (resource != null && request.auth.uid in existing().memberUids));
         allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
 
         allow create: if isSignedIn() &&
@@ -407,7 +407,7 @@ service cloud.firestore {
 
       // --- 5. Shared Memories Scrapbook ---
       match /memories/{memoryId} {
-        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(memoryId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(memoryId) && (isCoupleMember(coupleId) || (resource != null && request.auth.uid in existing().memberUids));
         allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
 
         allow create: if isSignedIn() &&
@@ -444,7 +444,7 @@ service cloud.firestore {
 
       // --- 6. Shared Countdowns & Special Dates ---
       match /dates/{dateId} {
-        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(dateId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(dateId) && (isCoupleMember(coupleId) || (resource != null && request.auth.uid in existing().memberUids));
         allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
 
         allow create: if isSignedIn() &&
@@ -476,7 +476,7 @@ service cloud.firestore {
 
       // --- 7. Romantic Touches / Quick Nudges ---
       match /touches/{touchId} {
-        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(touchId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(touchId) && (isCoupleMember(coupleId) || (resource != null && request.auth.uid in existing().memberUids));
         allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
 
         allow create: if isSignedIn() &&
@@ -495,7 +495,7 @@ service cloud.firestore {
 
       // --- 8. WebRTC Audio/Video Calls & Screen Sharing Signaling ---
       match /calls/{callId} {
-        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(callId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(callId) && (isCoupleMember(coupleId) || (resource != null && request.auth.uid in existing().memberUids));
         allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
 
         allow create: if isSignedIn() &&
@@ -531,7 +531,7 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(coupleId) && isValidId(callId) && request.auth.uid in existing().memberUids;
 
         match /candidates/{candidateId} {
-          allow get: if isSignedIn() && isValidId(coupleId) && isValidId(callId) && isValidId(candidateId) && request.auth.uid in existing().memberUids;
+          allow get: if isSignedIn() && isValidId(coupleId) && isValidId(callId) && isValidId(candidateId) && (isCoupleMember(coupleId) || (resource != null && request.auth.uid in existing().memberUids));
           allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
 
           allow create: if isSignedIn() &&
@@ -553,7 +553,7 @@ service cloud.firestore {
 
       // --- 9. Daily Couple Spark Questions ---
       match /prompts/{promptId} {
-        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(promptId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(promptId) && (isCoupleMember(coupleId) || (resource != null && request.auth.uid in existing().memberUids));
         allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
 
         allow create: if isSignedIn() &&
@@ -585,7 +585,7 @@ service cloud.firestore {
 
       // --- 10. Shared Lock-Screen / Home-Screen Doodles & Notes ---
       match /doodles/{doodleId} {
-        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(doodleId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(doodleId) && (isCoupleMember(coupleId) || (resource != null && request.auth.uid in existing().memberUids));
         allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
 
         allow create: if isSignedIn() &&
@@ -603,17 +603,20 @@ service cloud.firestore {
           isValidId(coupleId) &&
           isValidId(doodleId) &&
           isValidDoodle(incoming(), coupleId) &&
-          incoming().coupleId == existing().coupleId &&
-          request.auth.uid in existing().memberUids &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['authorUid', 'authorName', 'imageBase64', 'noteText', 'bgHex', 'memberUids', 'createdAt', 'updatedAt']) &&
-          incoming().authorUid == request.auth.uid;
+          incoming().coupleId == existing().coupleId && (
+            (request.auth.uid in existing().memberUids &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['authorUid', 'authorName', 'imageBase64', 'noteText', 'bgHex', 'memberUids', 'createdAt', 'updatedAt']) &&
+              incoming().authorUid == request.auth.uid) ||
+            (isValidMemberSync(existing(), incoming(), coupleId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
+          );
 
         allow delete: if isSignedIn() && isValidId(coupleId) && isValidId(doodleId) && request.auth.uid in existing().memberUids;
       }
 
       // --- 11. Real-Time Couple Mini-Games ---
       match /games/{gameId} {
-        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(gameId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(gameId) && (isCoupleMember(coupleId) || (resource != null && request.auth.uid in existing().memberUids));
         allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
 
         allow create: if isSignedIn() &&
@@ -631,9 +634,12 @@ service cloud.firestore {
           isValidId(coupleId) &&
           isValidId(gameId) &&
           isValidGame(incoming(), coupleId) &&
-          incoming().coupleId == existing().coupleId &&
-          request.auth.uid in existing().memberUids &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['creatorUid', 'status', 'boardState', 'turnUid', 'winnerUid', 'promptIndex', 'pickCreator', 'pickPartner', 'round', 'creatorWins', 'partnerWins', 'lastMoveByUid', 'memberUids', 'createdAt', 'updatedAt']);
+          incoming().coupleId == existing().coupleId && (
+            (request.auth.uid in existing().memberUids &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['creatorUid', 'status', 'boardState', 'turnUid', 'winnerUid', 'promptIndex', 'pickCreator', 'pickPartner', 'round', 'creatorWins', 'partnerWins', 'lastMoveByUid', 'memberUids', 'createdAt', 'updatedAt'])) ||
+            (isValidMemberSync(existing(), incoming(), coupleId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
+          );
 
         allow delete: if isSignedIn() && isValidId(coupleId) && isValidId(gameId) && request.auth.uid in existing().memberUids;
       }

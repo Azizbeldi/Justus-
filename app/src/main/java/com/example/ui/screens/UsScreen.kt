@@ -11,6 +11,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
@@ -135,6 +137,7 @@ fun UsScreen(
     onSetRingtoneStyle: (RingtoneStyle) -> Unit,
     onSetNotifSoundStyle: (NotifSoundStyle) -> Unit,
     onSetNotificationsEnabled: (Boolean) -> Unit,
+    onSetBackgroundAlertsEnabled: (Boolean) -> Unit = {},
     onSetVibrationEnabled: (Boolean) -> Unit,
     onOpenDoodle: () -> Unit,
     onSetTurnConfig: (url: String, username: String, credential: String) -> Unit,
@@ -676,8 +679,9 @@ fun UsScreen(
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
                         colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f)
                         )
                     ) {
                         Column(
@@ -756,6 +760,49 @@ fun UsScreen(
                                     onCheckedChange = onSetNotificationsEnabled,
                                     modifier = Modifier.testTag("toggle_notifications")
                                 )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text("Always-on background alerts", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "Delivers calls, chats, touches & doodles even when JustUs is closed.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = localPrefs.backgroundAlertsEnabled,
+                                    onCheckedChange = onSetBackgroundAlertsEnabled,
+                                    enabled = localPrefs.notificationsEnabled,
+                                    modifier = Modifier.testTag("toggle_background_alerts")
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                    }.onFailure {
+                                        runCatching {
+                                            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = Uri.fromParts("package", context.packageName, null)
+                                            }
+                                            context.startActivity(fallback)
+                                        }.onFailure {
+                                            onShowToast("Open Android Settings → Apps → JustUs → Battery → Unrestricted.")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("battery_settings_button")
+                            ) {
+                                Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Keep alerts instant (Battery settings)")
                             }
 
                             Row(

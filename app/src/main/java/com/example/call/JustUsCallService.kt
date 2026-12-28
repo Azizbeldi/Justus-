@@ -176,19 +176,33 @@ class JustUsCallService : Service() {
         )
 
         val subtitle = when {
-            includeProjection -> "Sharing your screen with $partnerName"
-            isVideo -> "Video call with $partnerName"
-            else -> "Audio call with $partnerName"
+            includeProjection -> "Sharing screen with $partnerName"
+            isVideo -> "Video call • $partnerName"
+            else -> "Voice call • $partnerName"
         }
+
+        val callerPerson = androidx.core.app.Person.Builder()
+            .setName(partnerName)
+            .setImportant(true)
+            .build()
+
+        val callStyle = NotificationCompat.CallStyle.forOngoingCall(
+            callerPerson,
+            hangUpIntent
+        ).setIsVideo(isVideo || includeProjection)
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("JustUs Private Call")
+            .setContentTitle(partnerName)
             .setContentText(subtitle)
+            .setStyle(callStyle)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
             .setOngoing(true)
+            .setUsesChronometer(true)
+            .setWhen(System.currentTimeMillis())
             .setContentIntent(openAppIntent)
-            .addAction(0, "End Call", hangUpIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
     }
 

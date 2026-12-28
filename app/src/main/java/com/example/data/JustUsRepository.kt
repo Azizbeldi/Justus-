@@ -425,7 +425,7 @@ class JustUsRepository(private val db: FirebaseFirestore) {
     suspend fun syncPreJoinMemberUids(couple: CoupleSpace) {
         if (couple.memberUids.size != 2) return
         val uid = auth.currentUser?.uid ?: return
-        val collections = listOf("messages", "memories", "dates", "prompts")
+        val collections = listOf("messages", "memories", "dates", "prompts", "doodles", "games")
         for (col in collections) {
             runCatching {
                 val snap = db.collection("couples").document(couple.id).collection(col)
@@ -449,6 +449,15 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                 if (count > 0) batch.commit().await()
             }
         }
+    }
+
+    private suspend fun resolveFreshMemberUids(couple: CoupleSpace): List<String> {
+        if (couple.memberUids.size >= 2) return couple.memberUids
+        return runCatching {
+            val snap = db.collection("couples").document(couple.id).get().await()
+            val fresh = (snap.get("memberUids") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            if (fresh.isNotEmpty()) fresh else couple.memberUids
+        }.getOrDefault(couple.memberUids)
     }
 
     // --- Chat Messages ---
@@ -704,11 +713,12 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                 }
             }
             val cleanRefId = sourceRefId?.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")?.take(120)?.takeIf { it.isNotEmpty() }
+            val memberUids = resolveFreshMemberUids(couple)
             val payload = mutableMapOf<String, Any?>(
                 "coupleId" to couple.id,
                 "authorUid" to uid,
                 "authorName" to authorName.trim().take(60).ifBlank { "My Love" },
-                "memberUids" to couple.memberUids,
+                "memberUids" to memberUids,
                 "title" to cleanTitle,
                 "caption" to caption.trim().take(1000),
                 "memoryType" to type.name,
@@ -1178,12 +1188,13 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                     )
                 ).await()
             } else {
+                val memberUids = resolveFreshMemberUids(couple)
                 ref.set(
                     mapOf(
                         "coupleId" to couple.id,
                         "authorUid" to uid,
                         "authorName" to authorName.trim().take(60).ifBlank { "My Love" },
-                        "memberUids" to couple.memberUids,
+                        "memberUids" to memberUids,
                         "promptKey" to cleanKey,
                         "questionText" to questionText.trim().take(240),
                         "answerText" to answerText.trim().take(500),
@@ -1283,12 +1294,13 @@ class JustUsRepository(private val db: FirebaseFirestore) {
             val cleanNote = noteText.trim().take(140)
             val cleanBg = bgHex.trim().take(12).ifBlank { "#231521" }
             val cleanImg = imageBase64?.takeIf { it.isNotBlank() && it.length <= 600_000 }
+            val memberUids = resolveFreshMemberUids(couple)
             val snap = ref.get().await()
             if (snap.exists()) {
                 val updates = mutableMapOf<String, Any>(
                     "authorUid" to uid,
                     "authorName" to cleanName,
-                    "memberUids" to couple.memberUids,
+                    "memberUids" to memberUids,
                     "bgHex" to cleanBg,
                     "imageBase64" to (cleanImg ?: FieldValue.delete()),
                     "noteText" to (if (cleanNote.isNotEmpty()) cleanNote else FieldValue.delete()),
@@ -1300,7 +1312,7 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                     "coupleId" to couple.id,
                     "authorUid" to uid,
                     "authorName" to cleanName,
-                    "memberUids" to couple.memberUids,
+                    "memberUids" to memberUids,
                     "bgHex" to cleanBg,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -1348,17 +1360,18 @@ class JustUsRepository(private val db: FirebaseFirestore) {
             val ref = db.collection("couples").document(couple.id)
                 .collection("games").document(gameId)
             path = ref.path
+            val memberUids = resolveFreshMemberUids(couple)
             val snap = ref.get().await()
             if (snap.exists()) {
                 val payload = updateMap.toMutableMap().apply {
-                    this["memberUids"] = couple.memberUids
+                    this["memberUids"] = memberUids
                     this["updatedAt"] = FieldValue.serverTimestamp()
                 }
                 ref.update(payload).await()
             } else {
                 val payload = fullPayload.toMutableMap().apply {
                     this["coupleId"] = couple.id
-                    this["memberUids"] = couple.memberUids
+                    this["memberUids"] = memberUids
                     this["createdAt"] = FieldValue.serverTimestamp()
                     this["updatedAt"] = FieldValue.serverTimestamp()
                 }

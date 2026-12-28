@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -158,7 +160,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text(
                                 text = couple?.spaceTitle?.ifBlank { null } ?: "JustUs ♥",
                                 style = MaterialTheme.typography.headlineLarge,
@@ -178,6 +180,50 @@ fun HomeScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (partner != null) {
+                                Spacer(Modifier.height(6.dp))
+                                val liveActive = partner.isLocationFresh() || partner.isActivityFresh() || partner.isMusicFresh()
+                                Surface(
+                                    shape = RoundedCornerShape(50.dp),
+                                    color = if (liveActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (liveActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (liveActive) MaterialTheme.colorScheme.primary
+                                                    else MaterialTheme.colorScheme.outline
+                                                )
+                                        )
+                                        val pillText = when {
+                                            partner.isMusicFresh() -> "${partnerDisplayName.substringBefore(' ')} · Listening"
+                                            !partner.moodLabel.isNullOrBlank() -> "${partner.moodEmoji ?: "♥"} ${partner.moodLabel}"
+                                            liveActive -> "${partnerDisplayName.substringBefore(' ')} · Active now"
+                                            else -> "${partnerDisplayName.substringBefore(' ')} · Paired"
+                                        }
+                                        Text(
+                                            text = pillText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (liveActive) MaterialTheme.colorScheme.onPrimaryContainer
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
                         }
                         OverlappingCoupleAvatars(
                             myName = myName,
@@ -264,14 +310,15 @@ fun HomeScreen(
                         }
                     }
 
-                    // Hero Countdown Card
+                    // Hero Countdown Card with subtle layered shine
                     item {
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onNavigateToTab("Memories") }
                                 .testTag("home_hero_card"),
-                            shape = RoundedCornerShape(28.dp),
+                            shape = RoundedCornerShape(30.dp),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
                             colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                         ) {
                             Box(
@@ -285,9 +332,21 @@ fun HomeScreen(
                                             )
                                         )
                                     )
-                                    .padding(22.dp)
                             ) {
-                                Column {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .background(
+                                            Brush.radialGradient(
+                                                colors = listOf(
+                                                    Color.White.copy(alpha = 0.22f),
+                                                    Color.Transparent
+                                                ),
+                                                radius = 560f
+                                            )
+                                        )
+                                )
+                                Column(modifier = Modifier.padding(24.dp)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -828,7 +887,7 @@ fun HomeScreen(
                     }
                 }
 
-                item { Spacer(Modifier.height(16.dp)) }
+                item { Spacer(Modifier.height(24.dp)) }
             }
         }
     }

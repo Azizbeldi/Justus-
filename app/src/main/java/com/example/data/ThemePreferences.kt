@@ -34,6 +34,7 @@ data class LocalPrefs(
     val ringtoneStyle: RingtoneStyle = RingtoneStyle.STARLIGHT,
     val notifSoundStyle: NotifSoundStyle = NotifSoundStyle.BLOOM,
     val notificationsEnabled: Boolean = true,
+    val backgroundAlertsEnabled: Boolean = true,
     val vibrationEnabled: Boolean = true,
     val excludedPackages: Set<String> = emptySet(),
     val lastCoupleId: String? = null
@@ -59,6 +60,7 @@ class ThemePreferences(context: Context) {
         val RINGTONE_STYLE = stringPreferencesKey("ringtone_style")
         val NOTIF_SOUND_STYLE = stringPreferencesKey("notif_sound_style")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val BACKGROUND_ALERTS_ENABLED = booleanPreferencesKey("background_alerts_enabled")
         val VIBRATION_ENABLED = booleanPreferencesKey("vibration_enabled")
         val EXCLUDED_PACKAGES = stringSetPreferencesKey("excluded_packages")
         val LAST_COUPLE_ID = stringPreferencesKey("last_couple_id")
@@ -83,6 +85,7 @@ class ThemePreferences(context: Context) {
             ringtoneStyle = RingtoneStyle.fromRaw(prefs[Keys.RINGTONE_STYLE]),
             notifSoundStyle = NotifSoundStyle.fromRaw(prefs[Keys.NOTIF_SOUND_STYLE]),
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
+            backgroundAlertsEnabled = prefs[Keys.BACKGROUND_ALERTS_ENABLED] ?: true,
             vibrationEnabled = prefs[Keys.VIBRATION_ENABLED] ?: true,
             excludedPackages = prefs[Keys.EXCLUDED_PACKAGES] ?: emptySet(),
             lastCoupleId = prefs[Keys.LAST_COUPLE_ID]
@@ -147,6 +150,17 @@ class ThemePreferences(context: Context) {
 
     suspend fun setNotificationsEnabled(enabled: Boolean) {
         appContext.justUsDataStore.edit { it[Keys.NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setBackgroundAlertsEnabled(enabled: Boolean) {
+        appContext.justUsDataStore.edit { it[Keys.BACKGROUND_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun setLastCoupleId(coupleId: String?) {
+        appContext.justUsDataStore.edit { prefs ->
+            if (coupleId.isNullOrBlank()) prefs.remove(Keys.LAST_COUPLE_ID)
+            else prefs[Keys.LAST_COUPLE_ID] = coupleId
+        }
     }
 
     suspend fun setVibrationEnabled(enabled: Boolean) {

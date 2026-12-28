@@ -11,6 +11,8 @@ import android.media.AudioAttributes
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
@@ -29,6 +31,10 @@ object JustUsNotificationManager {
 
     const val EXTRA_OPEN_TAB = "extra_open_tab"
     const val EXTRA_OPEN_SCREEN = "extra_open_screen"
+    const val EXTRA_CALL_ACTION = "extra_call_action"
+    const val EXTRA_CALL_ID = "extra_call_id"
+    const val CALL_ACTION_ACCEPT = "accept"
+    const val CALL_ACTION_OPEN = "open"
     const val SCREEN_DOODLE = "doodle"
     const val SCREEN_GAMES = "games"
 
@@ -109,22 +115,54 @@ object JustUsNotificationManager {
         context: Context,
         partnerName: String,
         callType: CallType,
-        prefs: LocalPrefs
+        prefs: LocalPrefs,
+        coupleId: String? = null,
+        callId: String? = null
     ) {
         if (!prefs.notificationsEnabled || !areNotificationsAllowed(context)) return
         ensureChannels(context, prefs)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val openIntent = buildLaunchPendingIntent(context, requestCode = 11, openTab = "Home")
+
+        val openIntent = buildCallActivityPendingIntent(context, requestCode = 11, callId = callId, action = CALL_ACTION_OPEN)
+        val acceptIntent = buildCallActivityPendingIntent(context, requestCode = 12, callId = callId, action = CALL_ACTION_ACCEPT)
+        val declineIntent = if (!coupleId.isNullOrBlank() && !callId.isNullOrBlank()) {
+            PendingIntent.getBroadcast(
+                context,
+                13,
+                Intent(context, NotificationActionReceiver::class.java).apply {
+                    action = NotificationActionReceiver.ACTION_DECLINE_CALL
+                    putExtra(NotificationActionReceiver.EXTRA_COUPLE_ID, coupleId)
+                    putExtra(NotificationActionReceiver.EXTRA_CALL_ID, callId)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else {
+            openIntent
+        }
+
+        val callerPerson = Person.Builder()
+            .setName(partnerName)
+            .setImportant(true)
+            .build()
+
         val typeText = if (callType == CallType.VIDEO) "Incoming video call" else "Incoming voice call"
+        val callStyle = NotificationCompat.CallStyle.forIncomingCall(
+            callerPerson,
+            declineIntent,
+            acceptIntent
+        ).setIsVideo(callType == CallType.VIDEO)
+
         val notification = NotificationCompat.Builder(context, callChannelId(prefs.ringtoneStyle))
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(partnerName)
             .setContentText("$typeText on JustUs ♥")
+            .setStyle(callStyle)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setAutoCancel(true)
+            .setAutoCancel(false)
             .setOngoing(true)
+            .setTimeoutAfter(50_000L)
             .setContentIntent(openIntent)
             .setFullScreenIntent(openIntent, true)
             .setSound(JustUsSoundManager.ringtoneUri(context, prefs.ringtoneStyle))
@@ -137,12 +175,18 @@ object JustUsNotificationManager {
         nm?.cancel(ID_INCOMING_CALL)
     }
 
+    fun cancelChatNotification(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.cancel(ID_CHAT)
+    }
+
     fun showMessageNotification(
         context: Context,
         partnerName: String,
         preview: String,
         isLoveNote: Boolean,
-        prefs: LocalPrefs
+        prefs: LocalPrefs,
+        coupleId: String? = null
     ) {
         if (!prefs.notificationsEnabled || !areNotificationsAllowed(context)) return
         ensureChannels(context, prefs)
@@ -150,18 +194,51 @@ object JustUsNotificationManager {
         val title = if (isLoveNote) "💌 Love Note from $partnerName" else partnerName
         val soundStyle = if (isLoveNote) NotifSoundStyle.SPARKLE else prefs.notifSoundStyle
         val openIntent = buildLaunchPendingIntent(context, requestCode = 21, openTab = "Chat")
-        val notification = NotificationCompat.Builder(context, chatChannelId(prefs.notifSoundStyle))
+        val text = preview.ifBlank { "Sent you a message" }
+
+        val senderPerson = Person.Builder()
+            .setName(partnerName)
+            .build()
+        val messagingStyle = NotificationCompat.MessagingStyle(Person.Builder().setName("You").build())
+            .addMessage(text, System.currentTimeMillis(), senderPerson)
+
+        val builder = NotificationCompat.Builder(context, chatChannelId(prefs.notifSoundStyle))
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(title)
-            .setContentText(preview.ifBlank { "Sent you a message" })
-            .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
+            .setContentText(text)
+            .setStyle(messagingStyle)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
             .setSound(JustUsSoundManager.notifSoundUri(context, soundStyle))
-            .build()
-        runCatching { nm.notify(ID_CHAT, notification) }
+
+        if (!coupleId.isNullOrBlank()) {
+            val remoteInput = RemoteInput.Builder(NotificationActionReceiver.KEY_REPLY_TEXT)
+                .setLabel("Reply to $partnerName…")
+                .build()
+            val replyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_REPLY_MESSAGE
+                putExtra(NotificationActionReceiver.EXTRA_COUPLE_ID, coupleId)
+            }
+            val replyPendingIntent = PendingIntent.getBroadcast(
+                context,
+                22,
+                replyIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            )
+            val replyAction = NotificationCompat.Action.Builder(
+                android.R.drawable.ic_menu_send,
+                "Reply",
+                replyPendingIntent
+            ).addRemoteInput(remoteInput)
+                .setAllowGeneratedReplies(true)
+                .build()
+            builder.addAction(replyAction)
+        }
+
+        runCatching { nm.notify(ID_CHAT, builder.build()) }
         if (prefs.vibrationEnabled) JustUsSoundManager.pulseShortVibration(context)
     }
 
@@ -251,6 +328,25 @@ object JustUsNotificationManager {
         JustUsSoundManager.previewNotificationSound(context, prefs.notifSoundStyle)
         if (prefs.vibrationEnabled) JustUsSoundManager.pulseShortVibration(context)
         return true
+    }
+
+    private fun buildCallActivityPendingIntent(
+        context: Context,
+        requestCode: Int,
+        callId: String?,
+        action: String
+    ): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(EXTRA_CALL_ACTION, action)
+            if (!callId.isNullOrBlank()) putExtra(EXTRA_CALL_ID, callId)
+        }
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun buildLaunchPendingIntent(

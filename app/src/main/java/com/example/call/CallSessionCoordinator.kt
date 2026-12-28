@@ -58,6 +58,7 @@ data class CallUiState(
     val callElapsedSeconds: Long = 0L,
     val autoSnapshotSaved: Boolean = false,
     val manualSnapshotsCount: Int = 0,
+    val isFrontCamera: Boolean = true,
     val floatingReaction: FloatingReactionEvent? = null
 )
 
@@ -85,6 +86,7 @@ class CallSessionCoordinator(
     private var timerJob: Job? = null
     private var voiceTimerJob: Job? = null
     private var autoSnapshotJob: Job? = null
+    private var ringTimeoutJob: Job? = null
 
     private var currentCouple: CoupleSpace? = null
     private var currentMyName: String = "My Love"
@@ -108,6 +110,19 @@ class CallSessionCoordinator(
     init {
         JustUsCallService.onHangUpRequested = {
             scope.launch { hangUp() }
+        }
+        scope.launch {
+            webRtcManager.isFrontCamera.collect { front ->
+                _state.update { it.copy(isFrontCamera = front) }
+            }
+        }
+    }
+
+    fun acceptIncomingCallById(callId: String) {
+        val candidate = _state.value.incomingCall?.takeIf { it.id == callId }
+            ?: _state.value.incomingCall
+        if (candidate != null) {
+            acceptIncomingCall(candidate, withVideo = candidate.parsedCallType == CallType.VIDEO)
         }
     }
 
@@ -225,6 +240,8 @@ class CallSessionCoordinator(
                         isCameraEnabled = cameraStarted
                     )
                     JustUsCallService.startCallForeground(appContext, partnerDisplayName(), cameraStarted)
+                    com.example.audio.JustUsSoundManager.startOutgoingRingback()
+                    startRingTimeout(couple.id, callId)
                     subscribeToCall(couple.id, callId)
                     startCallTimer()
                 }.onFailure { err ->
@@ -676,21 +693,29 @@ class CallSessionCoordinator(
             suppressRenegotiation = false
         }
 
-        // Handle mid-call renegotiation offer from partner
+        // Handle mid-call renegotiation offer from partner with polite/impolite glare guard
         if (session.offerSeq > lastAppliedOfferSeq &&
             session.offerSeq != sentOfferSeq &&
             !session.offerSdp.isNullOrBlank()
         ) {
-            lastAppliedOfferSeq = session.offerSeq
-            suppressRenegotiation = true
-            val ok = webRtcManager.setRemoteDescription(SessionDescription.Type.OFFER, session.offerSdp)
-            if (ok) {
-                val answerSdp = webRtcManager.createAnswerSdp()
-                if (!answerSdp.isNullOrBlank()) {
-                    repository.sendRenegotiationAnswer(coupleId, session.id, answerSdp, session.offerSeq)
+            val isPolite = session.callerUid != currentUserId
+            if (!isNegotiating || isPolite) {
+                lastAppliedOfferSeq = session.offerSeq
+                suppressRenegotiation = true
+                val ok = webRtcManager.setRemoteDescription(SessionDescription.Type.OFFER, session.offerSdp)
+                if (ok) {
+                    val answerSdp = webRtcManager.createAnswerSdp()
+                    if (!answerSdp.isNullOrBlank()) {
+                        repository.sendRenegotiationAnswer(coupleId, session.id, answerSdp, session.offerSeq)
+                    }
                 }
+                suppressRenegotiation = false
             }
-            suppressRenegotiation = false
+        }
+
+        if (session.parsedStatus == CallStatus.ACTIVE) {
+            ringTimeoutJob?.cancel()
+            com.example.audio.JustUsSoundManager.stopOutgoingRingback()
         }
 
         if (!partnerCameraMuted || partnerScreen) {
@@ -856,12 +881,28 @@ class CallSessionCoordinator(
         }
     }
 
+    private fun startRingTimeout(coupleId: String, callId: String) {
+        ringTimeoutJob?.cancel()
+        ringTimeoutJob = scope.launch {
+            delay(45_000L)
+            val current = _state.value
+            if (activeCallId == callId && current.isOutgoing && !current.isConnected && current.activeCall?.parsedStatus == CallStatus.RINGING) {
+                com.example.audio.JustUsSoundManager.stopOutgoingRingback()
+                repository.endCall(coupleId, callId, CallStatus.MISSED, 0L)
+                onToast("No answer from ${partnerDisplayName()}.")
+                cleanupAfterCallEnd(endedCall = null)
+            }
+        }
+    }
+
     private fun cleanupAfterCallEnd(endedCall: CallSession?) {
         activeCallJob?.cancel()
         iceCandidatesJob?.cancel()
         timerJob?.cancel()
         voiceTimerJob?.cancel()
         autoSnapshotJob?.cancel()
+        ringTimeoutJob?.cancel()
+        com.example.audio.JustUsSoundManager.stopOutgoingRingback()
 
         webRtcManager.setAudioMomentSampleListener(null)
         audioMomentRecorder.cancel()
@@ -926,7 +967,8 @@ class CallSessionCoordinator(
                     try {
                         val offerSdp = webRtcManager.createOfferSdp()
                         if (!offerSdp.isNullOrBlank()) {
-                            val nextSeq = maxOf(call.offerSeq, sentOfferSeq) + 1L
+                            val freshSeq = _state.value.activeCall?.offerSeq ?: call.offerSeq
+                            val nextSeq = maxOf(freshSeq, sentOfferSeq) + 1L
                             sentOfferSeq = nextSeq
                             lastAppliedOfferSeq = nextSeq
                             val nextType = if (_state.value.isCameraEnabled || _state.value.isScreenSharing) {
@@ -943,6 +985,8 @@ class CallSessionCoordinator(
         onConnectionStateChanged = { pcState ->
             when (pcState) {
                 PeerConnection.PeerConnectionState.CONNECTED -> {
+                    ringTimeoutJob?.cancel()
+                    com.example.audio.JustUsSoundManager.stopOutgoingRingback()
                     _state.update {
                         it.copy(
                             isConnected = true,

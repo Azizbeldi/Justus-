@@ -8,10 +8,13 @@ import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.YuvImage
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.projection.MediaProjection
 import android.os.Build
+import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
@@ -209,6 +212,13 @@ class WebRtcCallManager(
     private val _isScreenSharing = MutableStateFlow(false)
     val isScreenSharing: StateFlow<Boolean> = _isScreenSharing.asStateFlow()
 
+    private val _isFrontCamera = MutableStateFlow(true)
+    val isFrontCamera: StateFlow<Boolean> = _isFrontCamera.asStateFlow()
+
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var proximityWakeLock: PowerManager.WakeLock? = null
+    private var currentSpeakerOn = false
+
     @Volatile
     private var audioMomentSampleListener: ((ByteArray, Int, Int) -> Unit)? = null
 
@@ -310,6 +320,10 @@ class WebRtcCallManager(
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+            tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
+            enableDscp = true
         }
 
         val pc = pcf.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
@@ -577,7 +591,14 @@ class WebRtcCallManager(
     }
 
     fun switchCamera() {
-        (cameraCapturer as? CameraVideoCapturer)?.switchCamera(null)
+        (cameraCapturer as? CameraVideoCapturer)?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+            override fun onCameraSwitchDone(isFront: Boolean) {
+                _isFrontCamera.value = isFront
+            }
+            override fun onCameraSwitchError(errorDescription: String?) {
+                Log.w(TAG, "Camera switch error: $errorDescription")
+            }
+        })
     }
 
     fun setMicrophoneMuted(muted: Boolean) {
@@ -585,20 +606,93 @@ class WebRtcCallManager(
     }
 
     fun setSpeakerphone(enabled: Boolean) {
+        currentSpeakerOn = enabled
         configureAudioRouting(enabled)
+        updateProximityWakeLock(enabled)
+    }
+
+    private fun requestCallAudioFocus() {
+        runCatching {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener { /* Keep call active */ }
+                    .build()
+                audioFocusRequest = req
+                audioManager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_VOICE_CALL,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+            }
+        }
+    }
+
+    private fun abandonCallAudioFocus() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(null)
+            }
+        }
+    }
+
+    private fun updateProximityWakeLock(speakerOn: Boolean) {
+        runCatching {
+            val shouldLock = !speakerOn && !_isScreenSharing.value && cameraVideoTrack?.enabled() != true
+            if (shouldLock) {
+                if (proximityWakeLock == null) {
+                    val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    if (pm?.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK) == true) {
+                        proximityWakeLock = pm.newWakeLock(
+                            PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK,
+                            "JustUs:CallProximity"
+                        )
+                    }
+                }
+                if (proximityWakeLock?.isHeld == false) {
+                    proximityWakeLock?.acquire(2 * 60 * 60 * 1000L)
+                }
+            } else {
+                if (proximityWakeLock?.isHeld == true) {
+                    proximityWakeLock?.release()
+                }
+            }
+        }
     }
 
     private fun configureAudioRouting(speakerOn: Boolean) {
+        currentSpeakerOn = speakerOn
+        requestCallAudioFocus()
         runCatching {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = audioManager.availableCommunicationDevices
+                // Prefer Bluetooth headset if connected and user didn't explicitly force speaker
+                val bluetooth = if (!speakerOn) {
+                    devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    }
+                } else null
                 val targetType = if (speakerOn) {
                     AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                 } else {
                     AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
                 }
-                val device = devices.firstOrNull { it.type == targetType }
+                val device = bluetooth ?: devices.firstOrNull { it.type == targetType }
                 if (device != null) {
                     audioManager.setCommunicationDevice(device)
                 } else {
@@ -918,6 +1012,14 @@ class WebRtcCallManager(
         factory = null
 
         runCatching {
+            if (proximityWakeLock?.isHeld == true) {
+                proximityWakeLock?.release()
+            }
+        }
+        proximityWakeLock = null
+        abandonCallAudioFocus()
+
+        runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 audioManager.clearCommunicationDevice()
             } else {
@@ -926,6 +1028,7 @@ class WebRtcCallManager(
             }
             audioManager.mode = AudioManager.MODE_NORMAL
         }
+        _isFrontCamera.value = true
     }
 
     fun disposeAll() {

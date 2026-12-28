@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -140,14 +142,27 @@ fun AuthScreen(
                 modifier = Modifier.widthIn(max = 460.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Iconic overlapping emblem
+                // Iconic glowing layered emblem
                 Box(
-                    modifier = Modifier.size(96.dp),
+                    modifier = Modifier.size(124.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(96.dp)
+                            .size(124.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.16f), CircleShape)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(106.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(88.dp)
                             .clip(CircleShape)
                             .background(
                                 Brush.linearGradient(
@@ -163,7 +178,7 @@ fun AuthScreen(
                             imageVector = Icons.Rounded.Favorite,
                             contentDescription = "JustUs emblem",
                             tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(46.dp)
+                            modifier = Modifier.size(42.dp)
                         )
                     }
                 }
@@ -199,8 +214,9 @@ fun AuthScreen(
                 // Feature highlights card
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f)
+                    shape = RoundedCornerShape(26.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.9f)
                 ) {
                     Column(
                         modifier = Modifier.padding(18.dp),
