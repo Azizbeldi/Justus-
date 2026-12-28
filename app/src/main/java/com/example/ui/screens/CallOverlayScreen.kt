@@ -808,18 +808,38 @@ private fun ActiveCallFullScreen(
             }
         }
 
-        // Floating live reaction burst
+        // Floating live reaction burst fountain
         if (activeReaction != null && reactionProgress.value < 0.98f) {
             val p = reactionProgress.value
+            val leftDrift = (-120 * p).roundToInt()
+            val rightDrift = (120 * p).roundToInt()
+            Text(
+                text = activeReaction.emoji,
+                fontSize = 30.sp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset { IntOffset(leftDrift - 48, (-270 * p).roundToInt()) }
+                    .alpha((1f - p) * 0.85f)
+                    .scale(0.85f + 0.35f * p)
+            )
+            Text(
+                text = activeReaction.emoji,
+                fontSize = 28.sp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset { IntOffset(rightDrift + 48, (-250 * p).roundToInt()) }
+                    .alpha((1f - p) * 0.8f)
+                    .scale(0.8f + 0.4f * p)
+            )
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .offset { IntOffset(0, (-220 * p).roundToInt()) }
                     .alpha(1f - p)
-                    .scale(1f + 0.35f * (1f - p)),
+                    .scale(1f + 0.42f * (1f - p)),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(activeReaction.emoji, fontSize = 54.sp)
+                Text(activeReaction.emoji, fontSize = 58.sp)
                 Surface(
                     shape = RoundedCornerShape(50.dp),
                     color = Color.Black.copy(alpha = 0.55f)

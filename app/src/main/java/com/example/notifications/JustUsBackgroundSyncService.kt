@@ -14,10 +14,13 @@ import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.audio.JustUsSoundManager
+import com.example.data.ActivityDetectionHelper
+import com.example.data.ActivityMode
 import com.example.data.CallSession
 import com.example.data.CallStatus
 import com.example.data.ChatMessage
 import com.example.data.CoupleGameSession
+import com.example.data.JustUsRepository
 import com.example.data.LocalPrefs
 import com.example.data.LoveTouch
 import com.example.data.MessageType
@@ -31,9 +34,12 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -48,6 +54,11 @@ class JustUsBackgroundSyncService : Service() {
     private val registrations = mutableListOf<ListenerRegistration>()
     private var attachedCoupleId: String? = null
     private var latestPrefs = LocalPrefs()
+    private var activitySyncJob: Job? = null
+    private var lastBgActivityKey: String = ""
+    private var lastBgActivitySentAt: Long = 0L
+    private var lastBgMusicKey: String = ""
+    private var lastBgMusicSentAt: Long = 0L
 
     private var primedMessages = false
     private var primedTouches = false
@@ -356,9 +367,61 @@ class JustUsBackgroundSyncService : Service() {
                     }
                 }
             }
+
+        // 6. Background Live App & Music Auto-Detection (updates partner even when JustUs is closed!)
+        startBackgroundActivitySync(coupleId, db)
+    }
+
+    private fun startBackgroundActivitySync(coupleId: String, db: FirebaseFirestore) {
+        activitySyncJob?.cancel()
+        val repo = JustUsRepository(db)
+        activitySyncJob = serviceScope.launch {
+            while (isActive) {
+                val prefs = latestPrefs
+                val now = System.currentTimeMillis()
+                try {
+                    if (prefs.shareMusicEnabled && ActivityDetectionHelper.hasMediaSessionAccess(applicationContext)) {
+                        val track = ActivityDetectionHelper.getNowPlayingTrack(
+                            applicationContext, prefs.excludedPackages, prefs.shareAppName
+                        )
+                        val title = track?.title.orEmpty()
+                        val artist = track?.artist.orEmpty()
+                        val appName = track?.appName.orEmpty()
+                        val musicKey = "$title|$artist|$appName"
+                        val shouldRefreshHeartbeat = musicKey.isNotEmpty() && title.isNotEmpty() && (now - lastBgMusicSentAt) > 10 * 60 * 1000L
+                        if (musicKey != lastBgMusicKey || shouldRefreshHeartbeat) {
+                            lastBgMusicKey = musicKey
+                            lastBgMusicSentAt = now
+                            repo.updateNowPlaying(coupleId, title, artist, appName)
+                        }
+                    }
+                    if (prefs.autoActivityEnabled && ActivityDetectionHelper.hasUsageAccess(applicationContext)) {
+                        val detected = ActivityDetectionHelper.getForegroundActivity(
+                            applicationContext, prefs.excludedPackages, prefs.shareAppName
+                        )
+                        if (detected != null) {
+                            val actKey = "${detected.label}|${detected.appName}"
+                            val shouldRefreshHeartbeat = (now - lastBgActivitySentAt) > 10 * 60 * 1000L
+                            if (actKey != lastBgActivityKey || shouldRefreshHeartbeat) {
+                                lastBgActivityKey = actKey
+                                lastBgActivitySentAt = now
+                                repo.updateActivityStatus(coupleId, detected.label, detected.appName, ActivityMode.AUTO)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Best-effort silent background sync; never crash the service.
+                }
+                delay(20_000L)
+            }
+        }
     }
 
     private fun detachListeners() {
+        activitySyncJob?.cancel()
+        activitySyncJob = null
+        lastBgActivityKey = ""
+        lastBgMusicKey = ""
         registrations.forEach { runCatching { it.remove() } }
         registrations.clear()
         attachedCoupleId = null

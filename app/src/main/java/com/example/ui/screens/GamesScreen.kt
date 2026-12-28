@@ -1,12 +1,15 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,12 +26,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,6 +63,7 @@ import com.example.data.GameType
 import com.example.data.LocalPrefs
 import com.example.ui.components.RomanticGlowBackground
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GamesScreen(
     currentUserId: String,
@@ -81,6 +89,10 @@ fun GamesScreen(
 
     var todIndex by remember { mutableIntStateOf(0) }
     val todItem = CoupleFunData.TruthOrDareList[todIndex % CoupleFunData.TruthOrDareList.size]
+    var couponIndex by remember { mutableIntStateOf(0) }
+    val couponItem = CoupleFunData.LoveCoupons[couponIndex % CoupleFunData.LoveCoupons.size]
+    var selectedTopic by remember { mutableStateOf(CoupleFunData.DecisionOptions.first()) }
+    var decisionWinner by remember { mutableStateOf<String?>(null) }
 
     RomanticGlowBackground(
         pattern = localPrefs.chatBackgroundPattern,
@@ -235,7 +247,164 @@ fun GamesScreen(
                     }
                 }
 
-                item { Spacer(Modifier.height(16.dp)) }
+                // 5. Romantic Love Coupon Spinner
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().testTag("love_coupon_card"),
+                        shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Rounded.CardGiftcard, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Text("Love Coupon Spinner", style = MaterialTheme.typography.titleMedium)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text(couponItem.emoji, fontSize = 32.sp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = couponItem.title,
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = couponItem.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        couponIndex = (couponIndex + 1 + (0..3).random()) % CoupleFunData.LoveCoupons.size
+                                    },
+                                    modifier = Modifier.weight(1f).testTag("coupon_spin_button")
+                                ) {
+                                    Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Draw coupon")
+                                }
+                                if (couple != null) {
+                                    Button(
+                                        onClick = {
+                                            onSendTruthOrDareToChat(
+                                                "Love Coupon ${couponItem.emoji}",
+                                                "${couponItem.title} — ${couponItem.description}"
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f).testTag("coupon_send_button")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Gift it")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 6. Who Decides Tonight? Tie-Breaker Coin Flip
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().testTag("who_decides_card"),
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("⚖️ Who Decides Tonight?", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Can't agree? Pick a topic and let fate choose fairly between you two.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                CoupleFunData.DecisionOptions.forEach { topic ->
+                                    FilterChip(
+                                        selected = selectedTopic == topic,
+                                        onClick = { selectedTopic = topic },
+                                        label = { Text(topic) }
+                                    )
+                                }
+                            }
+                            if (decisionWinner != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "🎉 $decisionWinner decides: $selectedTopic!",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val options = listOf("You", partnerDisplayName)
+                                        decisionWinner = options.random()
+                                    },
+                                    modifier = Modifier.weight(1f).testTag("flip_decision_button")
+                                ) {
+                                    Icon(Icons.Rounded.Casino, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Flip fate")
+                                }
+                                if (couple != null && decisionWinner != null) {
+                                    Button(
+                                        onClick = {
+                                            onSendTruthOrDareToChat(
+                                                "Tie-Breaker",
+                                                "$decisionWinner wins the flip and decides: $selectedTopic! 🎉"
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f).testTag("send_decision_button")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Announce")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item { Spacer(Modifier.height(24.dp)) }
             }
         }
     }

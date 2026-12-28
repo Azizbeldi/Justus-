@@ -778,6 +778,7 @@ private fun JustUsAuthenticatedShell(
                                     onToggleExcludedPackage = { pkg ->
                                         scope.launch { themePrefs.toggleExcludedPackage(pkg) }
                                     },
+                                    onSendTouch = viewModel::sendLoveTouch,
                                     onShowToast = viewModel::showToast,
                                     onOpenUsTab = { selectedTab = "Us" }
                                 )

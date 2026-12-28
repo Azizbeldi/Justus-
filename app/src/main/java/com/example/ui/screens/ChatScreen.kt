@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,6 +36,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -48,6 +53,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
@@ -55,6 +61,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Videocam
@@ -99,6 +106,7 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.CallType
 import com.example.data.ChatMessage
+import com.example.data.CoupleFunData
 import com.example.data.CoupleMember
 import com.example.data.CoupleSpace
 import com.example.data.LocalPrefs
@@ -466,6 +474,41 @@ fun ChatScreen(
                     }
                 }
 
+                // Live Partner App / Now Playing strip inside Chat
+                val partnerLiveBanner = when {
+                    partner?.isMusicFresh() == true -> "🎵 Listening: ${partner.nowPlayingTitle}" +
+                        (partner.nowPlayingArtist?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
+                    partner?.isActivityFresh() == true -> partner.activityLabel.orEmpty()
+                    else -> ""
+                }
+                AnimatedVisibility(visible = couple != null && partnerLiveBanner.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (partner?.isMusicFresh() == true) Icons.Rounded.MusicNote else Icons.Rounded.Favorite,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "$partnerDisplayName: $partnerLiveBanner",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
                 if (couple == null) {
                     Box(
                         modifier = Modifier.fillMaxSize().padding(20.dp),
@@ -644,6 +687,44 @@ fun ChatScreen(
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Quick romantic icebreaker / reaction chips when composer is empty
+                        AnimatedVisibility(visible = draft.isEmpty() && !isRecording && replyTarget == null) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                contentPadding = PaddingValues(horizontal = 2.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(CoupleFunData.ChatQuickStarters) { (chipLabel, fullText) ->
+                                    Surface(
+                                        shape = RoundedCornerShape(50.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+                                        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50.dp))
+                                            .clickable {
+                                                onSendMessage(
+                                                    MessageType.TEXT,
+                                                    fullText,
+                                                    null,
+                                                    null,
+                                                    null,
+                                                    null,
+                                                    null
+                                                ) {}
+                                            }
+                                            .testTag("chat_quick_chip_${chipLabel.lowercase().replace(Regex("[^a-z0-9]"), "_")}")
+                                    ) {
+                                        Text(
+                                            text = chipLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                        )
                                     }
                                 }
                             }
@@ -957,6 +1038,21 @@ fun ChatScreen(
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (msg.body.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("JustUs message", msg.body))
+                                onShowToast("Copied message text")
+                                selectedMessageForActions = null
+                            },
+                            modifier = Modifier.testTag("copy_message_action")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy text")
+                        }
+                    }
                     TextButton(
                         onClick = {
                             onSaveMessageToMemory(msg)

@@ -39,6 +39,12 @@ data class TruthOrDareItem(
     val prompt: String
 )
 
+data class LoveCouponItem(
+    val emoji: String,
+    val title: String,
+    val description: String
+)
+
 object CoupleFunData {
 
     val MoodPresets = listOf(
@@ -59,6 +65,37 @@ object CoupleFunData {
         "🥺" to "Aww",
         "🔥" to "Fire",
         "🎉" to "Yay"
+    )
+
+    val ChatQuickStarters = listOf(
+        "Miss you 🥺" to "Miss you so much right now 🥺",
+        "What's up? 👀" to "Hey love! What are you up to right now? 👀",
+        "Call me? 📞" to "Free for a quick call? 📞",
+        "Sending kisses 💋" to "Sending you a million kisses 💋",
+        "Play a game? 🎮" to "Want to play Heart Tic-Tac-Toe or Would You Rather? 🎮",
+        "Thinking of you ❤️" to "Just wanted to remind you I'm thinking of you ❤️"
+    )
+
+    val LoveCoupons = listOf(
+        LoveCouponItem("🎬", "Movie Pick Pass", "Winner chooses tonight's movie with zero veto rights!"),
+        LoveCouponItem("☕", "Surprise Coffee / Treat", "Redeemable for your favorite drink or sweet snack."),
+        LoveCouponItem("💆", "15-Min Massage", "Full shoulder or back massage, no timers allowed."),
+        LoveCouponItem("🎵", "DJ Aux Control", "Pick the next 5 songs or full playlist for our call."),
+        LoveCouponItem("💌", "Long Voice Letter", "A 60-second voice note listing 5 things you adore about them."),
+        LoveCouponItem("🍕", "Dinner Choice", "You pick what we eat tonight — no 'I don't mind'!"),
+        LoveCouponItem("🎨", "Custom Doodle Request", "Ask your partner to draw anything you want on the widget."),
+        LoveCouponItem("😴", "Sleep-In Pass", "Breakfast or good-morning video delivered with extra love."),
+        LoveCouponItem("✨", "Instant Date Plan", "Plan a cozy 1-hour virtual or real-life mini date tonight."),
+        LoveCouponItem("👑", "Compliment Shower", "3 genuine, overly dramatic compliments right now!")
+    )
+
+    val DecisionOptions = listOf(
+        "Dinner / Snack",
+        "Movie Night",
+        "Game Choice",
+        "Music Playlist",
+        "Next Date Idea",
+        "Who Calls First"
     )
 
     private val SparkQuestions = listOf(

@@ -243,15 +243,25 @@ object ActivityDetectionHelper {
         return when {
             listOf("spotify", "music", "soundcloud", "deezer", "tidal", "pandora", "anghami", "apple").any { it in lower && (it != "apple" || "music" in lower) } ->
                 "🎵 Listening to music$suffix"
+            listOf("tiktok", "reels", "shorts").any { it in lower } ->
+                if (shareAppName) "📱 Scrolling $label" else "📱 Scrolling short videos"
+            listOf("instagram", "snapchat", "facebook", "twitter", "x.com", "threads", "reddit", "pinterest").any { it in lower } ->
+                if (shareAppName) "✨ Browsing $label" else "✨ Browsing social media"
+            listOf("whatsapp", "telegram", "signal", "discord", "messenger").any { it in lower } ->
+                if (shareAppName) "💬 Chatting on $label" else "💬 Chatting with friends"
             listOf("netflix", "youtube", "twitch", "disney", "hulu", "prime", "plex", "crunchyroll", "hbo").any { it in lower } ->
                 "🎬 Watching something$suffix"
-            listOf("game", "roblox", "minecraft", "pubg", "fortnite", "clash", "brawl", "genshin", "steam").any { it in lower } ->
+            listOf("game", "roblox", "minecraft", "pubg", "fortnite", "clash", "brawl", "genshin", "steam", "chess").any { it in lower } ->
                 "🎮 Playing a game$suffix"
-            listOf("whatsapp", "telegram", "signal", "discord", "instagram", "snapchat", "tiktok", "messenger").any { it in lower } ->
-                if (shareAppName) "Using $label" else "Chatting or scrolling"
+            listOf("chrome", "firefox", "brave", "opera", "edge", "browser").any { it in lower } ->
+                if (shareAppName) "🌐 Browsing in $label" else "🌐 Browsing the web"
+            listOf("camera", "gallery", "photos", "lightroom", "capcut").any { it in lower } ->
+                if (shareAppName) "📸 Using $label" else "📸 Viewing photos"
             listOf("docs", "notion", "slack", "teams", "zoom", "gmail", "outlook", "pdf", "office").any { it in lower } ->
                 "💻 Working or studying$suffix"
-            else -> if (shareAppName) "Using $label" else "Active on phone"
+            listOf("maps", "waze", "uber", "lyft", "bolt").any { it in lower } ->
+                "🚗 On the move$suffix"
+            else -> if (shareAppName) "📱 Using $label" else "📱 Active on phone"
         }
     }
 
