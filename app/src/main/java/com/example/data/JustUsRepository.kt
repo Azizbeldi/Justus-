@@ -8,6 +8,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -197,10 +198,11 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         emitAll(
             db.collection("couples")
                 .whereArrayContains("memberUids", userId)
+                .limit(2)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(CoupleSpace::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .firstOrNull()
+                        .maxByOrNull { it.memberUids.size }
                 }
                 .catch { error ->
                     handleFlowError(error, OperationType.LIST, path, userId)
@@ -214,6 +216,7 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         emitAll(
             db.collection("couples").document(coupleId).collection("members")
                 .whereArrayContains("memberUids", userId)
+                .limit(2)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(CoupleMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -263,11 +266,10 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                 db.collection("users").document(uid),
                 mapOf("coupleId" to coupleId, "updatedAt" to FieldValue.serverTimestamp())
             )
-            batch.commit().await()
-
-            // Create invite doc after couple exists so rules' isCoupleMember() sees the couple
+            // Include invite doc in the same atomic batch (validated via getAfter in rules)
             val expiresAt = Timestamp(Date(System.currentTimeMillis() + 7L * 24L * 60L * 60L * 1000L))
-            db.collection("invites").document(inviteCode).set(
+            batch.set(
+                db.collection("invites").document(inviteCode),
                 mapOf(
                     "coupleId" to coupleId,
                     "createdBy" to uid,
@@ -276,7 +278,8 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
+            batch.commit().await()
 
             Result.success(inviteCode)
         } catch (e: CancellationException) {
@@ -332,10 +335,93 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun deleteSoloSpace(couple: CoupleSpace, clearUserCoupleId: Boolean = true): Result<Unit> {
+        val path = "couples/${couple.id}"
+        return try {
+            val uid = requireUserId()
+            require(couple.memberUids.size == 1 && couple.createdBy == uid) {
+                "Only an unpaired space you created can be deleted."
+            }
+            val coupleRef = db.collection("couples").document(couple.id)
+            val refsToDelete = mutableListOf<com.google.firebase.firestore.DocumentReference>()
+
+            // Collect nested chunks & ICE candidates before deleting parent docs
+            val memoriesSnap = runCatching {
+                coupleRef.collection("memories").whereArrayContains("memberUids", uid).get().await()
+            }.getOrNull()
+            memoriesSnap?.documents?.forEach { memDoc ->
+                val chunksSnap = runCatching {
+                    memDoc.reference.collection("chunks").whereArrayContains("memberUids", uid).get().await()
+                }.getOrNull()
+                chunksSnap?.documents?.forEach { refsToDelete += it.reference }
+                refsToDelete += memDoc.reference
+            }
+
+            val callsSnap = runCatching {
+                coupleRef.collection("calls").whereArrayContains("memberUids", uid).get().await()
+            }.getOrNull()
+            callsSnap?.documents?.forEach { callDoc ->
+                val candsSnap = runCatching {
+                    callDoc.reference.collection("candidates").whereArrayContains("memberUids", uid).get().await()
+                }.getOrNull()
+                candsSnap?.documents?.forEach { refsToDelete += it.reference }
+                refsToDelete += callDoc.reference
+            }
+
+            val flatCols = listOf("messages", "dates", "touches", "prompts", "doodles", "games")
+            for (col in flatCols) {
+                val snap = runCatching {
+                    coupleRef.collection(col).whereArrayContains("memberUids", uid).get().await()
+                }.getOrNull()
+                snap?.documents?.forEach { refsToDelete += it.reference }
+            }
+
+            // Delete subcollection docs in safe batches of 400
+            refsToDelete.chunked(400).forEach { group ->
+                val batch = db.batch()
+                group.forEach { batch.delete(it) }
+                batch.commit().await()
+            }
+
+            // Delete any invites owned by this solo space
+            val invitesSnap = runCatching {
+                db.collection("invites").whereEqualTo("createdBy", uid).get().await()
+            }.getOrNull()
+
+            // Final atomic teardown of member, couple, invites, and optional user pointer
+            val finalBatch = db.batch()
+            invitesSnap?.documents
+                ?.filter { it.getString("coupleId") == couple.id }
+                ?.forEach { finalBatch.delete(it.reference) }
+            if (invitesSnap == null && !couple.activeInviteCode.isNullOrBlank()) {
+                val invRef = db.collection("invites").document(couple.activeInviteCode)
+                if (runCatching { invRef.get().await().exists() }.getOrDefault(false)) {
+                    finalBatch.delete(invRef)
+                }
+            }
+            finalBatch.delete(coupleRef.collection("members").document(uid))
+            finalBatch.delete(coupleRef)
+            if (clearUserCoupleId) {
+                finalBatch.update(
+                    db.collection("users").document(uid),
+                    mapOf("coupleId" to FieldValue.delete(), "updatedAt" to FieldValue.serverTimestamp())
+                )
+            }
+            finalBatch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun joinCoupleWithInvite(
         rawCode: String,
         displayName: String,
-        avatarBase64: String?
+        avatarBase64: String?,
+        currentSoloSpace: CoupleSpace? = null
     ): Result<Unit> {
         var path = "invites"
         return try {
@@ -409,6 +495,16 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                 mapOf("coupleId" to invite.coupleId, "updatedAt" to FieldValue.serverTimestamp())
             )
             batch.commit().await()
+
+            // Only clean up the user's previous solo space AFTER successfully joining the partner's space
+            if (currentSoloSpace != null &&
+                currentSoloSpace.id != invite.coupleId &&
+                currentSoloSpace.memberUids.size == 1 &&
+                currentSoloSpace.createdBy == uid
+            ) {
+                runCatching { deleteSoloSpace(currentSoloSpace, clearUserCoupleId = false) }
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -426,27 +522,52 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         if (couple.memberUids.size != 2) return
         val uid = auth.currentUser?.uid ?: return
         val collections = listOf("messages", "memories", "dates", "prompts", "doodles", "games")
+        val pendingUpdates = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>()
+        val preJoinChunkedMemoryIds = mutableListOf<String>()
+
         for (col in collections) {
             runCatching {
                 val snap = db.collection("couples").document(couple.id).collection(col)
                     .whereArrayContains("memberUids", uid)
                     .get().await()
-                val batch = db.batch()
-                var count = 0
                 for (doc in snap.documents) {
                     val existingUids = (doc.get("memberUids") as? List<*>)?.filterIsInstance<String>().orEmpty()
                     if (existingUids.size == 1) {
-                        batch.update(
-                            doc.reference,
-                            mapOf(
-                                "memberUids" to couple.memberUids,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
+                        pendingUpdates += doc.reference to mapOf(
+                            "memberUids" to couple.memberUids,
+                            "updatedAt" to FieldValue.serverTimestamp()
                         )
-                        count++
+                        if (col == "memories" && (doc.getLong("chunkCount") ?: 0L) > 0L) {
+                            preJoinChunkedMemoryIds += doc.id
+                        }
                     }
                 }
-                if (count > 0) batch.commit().await()
+            }
+        }
+
+        // Also expand memberUids on any chunked media docs belonging to pre-join memories
+        for (memoryId in preJoinChunkedMemoryIds) {
+            runCatching {
+                val chunksSnap = db.collection("couples").document(couple.id)
+                    .collection("memories").document(memoryId)
+                    .collection("chunks")
+                    .whereArrayContains("memberUids", uid)
+                    .get().await()
+                for (doc in chunksSnap.documents) {
+                    val existingUids = (doc.get("memberUids") as? List<*>)?.filterIsInstance<String>().orEmpty()
+                    if (existingUids.size == 1) {
+                        pendingUpdates += doc.reference to mapOf("memberUids" to couple.memberUids)
+                    }
+                }
+            }
+        }
+
+        // Commit in safe batches well below Firestore's 500-operation ceiling
+        pendingUpdates.chunked(400).forEach { group ->
+            runCatching {
+                val batch = db.batch()
+                group.forEach { (ref, updates) -> batch.update(ref, updates) }
+                batch.commit().await()
             }
         }
     }
@@ -462,21 +583,54 @@ class JustUsRepository(private val db: FirebaseFirestore) {
 
     // --- Chat Messages ---
 
-    fun observeMessages(coupleId: String, userId: String): Flow<List<ChatMessage>> = flow {
+    fun observeMessages(
+        coupleId: String,
+        userId: String,
+        limitCount: Long = MESSAGES_PAGE_SIZE
+    ): Flow<List<ChatMessage>> = flow {
         val path = "couples/$coupleId/messages"
         emitAll(
             db.collection("couples").document(coupleId).collection("messages")
                 .whereArrayContains("memberUids", userId)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limitCount)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+                        .asReversed()
                 }
                 .catch { error ->
                     handleFlowError(error, OperationType.LIST, path, userId)
                     throw error
                 }
         )
+    }
+
+    suspend fun loadOlderMessages(
+        coupleId: String,
+        userId: String,
+        beforeCreatedAt: Timestamp,
+        pageSize: Long = MESSAGES_PAGE_SIZE
+    ): Result<Pair<List<ChatMessage>, Boolean>> {
+        val path = "couples/$coupleId/messages"
+        return try {
+            val snap = db.collection("couples").document(coupleId).collection("messages")
+                .whereArrayContains("memberUids", userId)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .startAfter(beforeCreatedAt)
+                .limit(pageSize + 1L)
+                .get()
+                .await()
+            val all = snap.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val hasMore = all.size > pageSize
+            val page = all.take(pageSize.toInt()).asReversed()
+            Result.success(page to hasMore)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun sendMessage(
@@ -532,7 +686,7 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         if (unseen.isEmpty()) return Result.success(Unit)
         return try {
             val batch = db.batch()
-            unseen.take(20).forEach { msg ->
+            unseen.take(50).forEach { msg ->
                 val updatedSeen = (msg.seenByUids + uid).distinct().take(2)
                 batch.update(
                     db.collection("couples").document(coupleId).collection("messages").document(msg.id),
@@ -663,21 +817,53 @@ class JustUsRepository(private val db: FirebaseFirestore) {
 
     // --- Memories ---
 
-    fun observeMemories(coupleId: String, userId: String): Flow<List<MemoryItem>> = flow {
+    fun observeMemories(
+        coupleId: String,
+        userId: String,
+        limitCount: Long = MEMORIES_PAGE_SIZE
+    ): Flow<List<MemoryItem>> = flow {
         val path = "couples/$coupleId/memories"
         emitAll(
             db.collection("couples").document(coupleId).collection("memories")
                 .whereArrayContains("memberUids", userId)
+                .orderBy("dateMillis", Query.Direction.DESCENDING)
+                .limit(limitCount)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(MemoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.dateMillis }
                 }
                 .catch { error ->
                     handleFlowError(error, OperationType.LIST, path, userId)
                     throw error
                 }
         )
+    }
+
+    suspend fun loadOlderMemories(
+        coupleId: String,
+        userId: String,
+        beforeDateMillis: Long,
+        pageSize: Long = MEMORIES_PAGE_SIZE
+    ): Result<Pair<List<MemoryItem>, Boolean>> {
+        val path = "couples/$coupleId/memories"
+        return try {
+            val snap = db.collection("couples").document(coupleId).collection("memories")
+                .whereArrayContains("memberUids", userId)
+                .orderBy("dateMillis", Query.Direction.DESCENDING)
+                .startAfter(beforeDateMillis)
+                .limit(pageSize + 1L)
+                .get()
+                .await()
+            val all = snap.toObjects(MemoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val hasMore = all.size > pageSize
+            val page = all.take(pageSize.toInt())
+            Result.success(page to hasMore)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun addMemory(
@@ -750,17 +936,23 @@ class JustUsRepository(private val db: FirebaseFirestore) {
 
             if (chunks.isNotEmpty()) {
                 val chunksCol = ref.collection("chunks")
-                for ((index, part) in chunks.withIndex()) {
-                    chunksCol.document("chunk_$index").set(
-                        mapOf(
-                            "coupleId" to couple.id,
-                            "memoryId" to ref.id,
-                            "chunkIndex" to index.toLong(),
-                            "memberUids" to memberUids,
-                            "data" to part,
-                            "createdAt" to FieldValue.serverTimestamp()
+                // Batch 4 chunks (~1.9 MB) per commit to stay safely under Firestore's 10 MiB payload limit
+                chunks.withIndex().chunked(4).forEach { group ->
+                    val chunkBatch = db.batch()
+                    for ((index, part) in group) {
+                        chunkBatch.set(
+                            chunksCol.document("chunk_$index"),
+                            mapOf(
+                                "coupleId" to couple.id,
+                                "memoryId" to ref.id,
+                                "chunkIndex" to index.toLong(),
+                                "memberUids" to memberUids,
+                                "data" to part,
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    ).await()
+                    }
+                    chunkBatch.commit().await()
                 }
             }
             Result.success(Unit)
@@ -784,6 +976,7 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                 .collection("memories").document(memory.id)
                 .collection("chunks")
                 .whereArrayContains("memberUids", uid)
+                .orderBy("chunkIndex", Query.Direction.ASCENDING)
                 .get()
                 .await()
             val ordered = snap.documents
@@ -792,7 +985,6 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                     val data = doc.getString("data") ?: return@mapNotNull null
                     idx to data
                 }
-                .sortedBy { it.first }
             if (ordered.isEmpty()) {
                 Result.failure(IllegalStateException("Media chunks not found."))
             } else {
@@ -829,16 +1021,18 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         val path = "couples/$coupleId/memories/$memoryId"
         return try {
             val uid = requireUserId()
-            runCatching {
-                val chunksSnap = db.document(path).collection("chunks")
+            val batch = db.batch()
+            val chunksSnap = runCatching {
+                db.document(path).collection("chunks")
                     .whereArrayContains("memberUids", uid)
                     .get()
                     .await()
-                for (doc in chunksSnap.documents) {
-                    doc.reference.delete().await()
-                }
+            }.getOrNull()
+            chunksSnap?.documents?.forEach { doc ->
+                batch.delete(doc.reference)
             }
-            db.document(path).delete().await()
+            batch.delete(db.document(path))
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -855,6 +1049,7 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         emitAll(
             db.collection("couples").document(coupleId).collection("dates")
                 .whereArrayContains("memberUids", userId)
+                .limit(50)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(SpecialDate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -926,10 +1121,11 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         emitAll(
             db.collection("couples").document(coupleId).collection("touches")
                 .whereArrayContains("memberUids", userId)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(25)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(LoveTouch::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
                 }
                 .catch { error ->
                     handleFlowError(error, OperationType.LIST, path, userId)
@@ -976,11 +1172,12 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         emitAll(
             db.collection("couples").document(coupleId).collection("calls")
                 .whereArrayContains("memberUids", userId)
+                .whereIn("status", listOf(CallStatus.RINGING.name, CallStatus.ACTIVE.name))
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(5)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(CallSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .filter { !it.isTerminal() }
-                        .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
                 }
                 .catch { error ->
                     handleFlowError(error, OperationType.LIST, path, userId)
@@ -1008,6 +1205,8 @@ class JustUsRepository(private val db: FirebaseFirestore) {
             db.collection("couples").document(coupleId).collection("calls").document(callId)
                 .collection("candidates")
                 .whereArrayContains("memberUids", userId)
+                .orderBy("createdAt", Query.Direction.ASCENDING)
+                .limit(100)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(IceCandidateDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -1228,10 +1427,11 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         emitAll(
             db.collection("couples").document(coupleId).collection("prompts")
                 .whereArrayContains("memberUids", userId)
+                .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .limit(40)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(DailyPromptAnswer::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
                 }
                 .catch { error ->
                     handleFlowError(error, OperationType.LIST, path, userId)
@@ -1337,17 +1537,16 @@ class JustUsRepository(private val db: FirebaseFirestore) {
     // --- Shared Lock-Screen / Home-Screen Doodles ---
 
     fun observeLatestDoodle(coupleId: String, userId: String): Flow<SharedDoodle?> = flow {
-        val path = "couples/$coupleId/doodles"
+        val path = "couples/$coupleId/doodles/latest"
         emitAll(
-            db.collection("couples").document(coupleId).collection("doodles")
-                .whereArrayContains("memberUids", userId)
+            db.document(path)
                 .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(SharedDoodle::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .maxByOrNull { it.updatedAt?.toDate()?.time ?: 0L }
+                .map { doc ->
+                    if (!doc.exists()) null
+                    else doc.toObject(SharedDoodle::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
                 .catch { error ->
-                    handleFlowError(error, OperationType.LIST, path, userId)
+                    handleFlowError(error, OperationType.GET, path, userId)
                     throw error
                 }
         )
@@ -1413,6 +1612,7 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         emitAll(
             db.collection("couples").document(coupleId).collection("games")
                 .whereArrayContains("memberUids", userId)
+                .limit(10)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(CoupleGameSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -1466,10 +1666,35 @@ class JustUsRepository(private val db: FirebaseFirestore) {
 
     suspend fun clearAllSharingOnSignOut(coupleId: String?) {
         if (coupleId.isNullOrBlank()) return
-        runCatching { clearLiveLocation(coupleId) }
-        runCatching { updateActivityStatus(coupleId, "", "", ActivityMode.OFF) }
-        runCatching { updateNowPlaying(coupleId, "", "", "") }
-        runCatching { setTyping(coupleId, false) }
+        val uid = auth.currentUser?.uid ?: return
+        runCatching {
+            db.collection("couples").document(coupleId).collection("members").document(uid)
+                .update(
+                    mapOf(
+                        "locationSharingEnabled" to false,
+                        "latitude" to FieldValue.delete(),
+                        "longitude" to FieldValue.delete(),
+                        "locationUpdatedAt" to FieldValue.delete(),
+                        "activitySharingEnabled" to false,
+                        "activityMode" to ActivityMode.OFF.name,
+                        "activityLabel" to FieldValue.delete(),
+                        "activityAppName" to FieldValue.delete(),
+                        "activityUpdatedAt" to FieldValue.delete(),
+                        "nowPlayingTitle" to FieldValue.delete(),
+                        "nowPlayingArtist" to FieldValue.delete(),
+                        "nowPlayingApp" to FieldValue.delete(),
+                        "nowPlayingUpdatedAt" to FieldValue.delete(),
+                        "typing" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+        }
+    }
+
+    companion object {
+        const val MESSAGES_PAGE_SIZE = 50L
+        const val MEMORIES_PAGE_SIZE = 20L
     }
 
     private fun handleFlowError(error: Throwable, op: OperationType, path: String, expectedUid: String) {

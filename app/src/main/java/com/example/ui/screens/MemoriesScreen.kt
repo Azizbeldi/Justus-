@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -130,6 +131,9 @@ fun MemoriesScreen(
     localPrefs: LocalPrefs,
     memories: List<MemoryItem>,
     dates: List<SpecialDate>,
+    hasMoreMemories: Boolean = false,
+    isLoadingOlderMemories: Boolean = false,
+    onLoadOlderMemories: () -> Unit = {},
     onAddMemory: (
         title: String,
         caption: String,
@@ -458,6 +462,36 @@ fun MemoriesScreen(
                                 )
                             }
                         }
+                        if (hasMoreMemories) {
+                            item(key = "load_more_memories_footer") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onLoadOlderMemories,
+                                        enabled = !isLoadingOlderMemories,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("load_more_memories_button")
+                                    ) {
+                                        if (isLoadingOlderMemories) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                        }
+                                        Text(
+                                            if (isLoadingOlderMemories) "Loading more memories…"
+                                            else "Load more memories"
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         item { Spacer(Modifier.height(80.dp)) }
                     }
                 } else {
@@ -605,7 +639,8 @@ fun MemoriesScreen(
             onReadVideo = { uri ->
                 withContext(Dispatchers.IO) { MediaUtils.readVideoWithThumbnail(context, uri) }
             },
-            onWriteCaptionWithAi = onWriteCaptionWithAi
+            onWriteCaptionWithAi = onWriteCaptionWithAi,
+            autoAiCaptionMemories = localPrefs.autoAiCaptionMemories
         )
     }
 
@@ -961,7 +996,8 @@ private fun AddMemoryDialog(
         mediaTypeLabel: String,
         photoBitmap: Bitmap?,
         onResult: (Result<AiMemoryCaption>) -> Unit
-    ) -> Unit
+    ) -> Unit,
+    autoAiCaptionMemories: Boolean = true
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -981,6 +1017,32 @@ private fun AddMemoryDialog(
     var showDatePicker by remember { mutableStateOf(false) }
     var isWritingAi by remember { mutableStateOf(false) }
     var selectedAiVibe by remember { mutableStateOf("Romantic") }
+
+    fun triggerAutoAi(type: MemoryType, b64: String?, thumb: String?) {
+        if (!autoAiCaptionMemories || isWritingAi || title.isNotBlank() || caption.isNotBlank()) return
+        isWritingAi = true
+        val bitmapForAi = if (type == MemoryType.PHOTO || type == MemoryType.VIDEO) {
+            MediaUtils.decodeBase64Bitmap(thumb ?: b64)
+        } else null
+        onWriteCaptionWithAi(
+            "",
+            selectedAiVibe,
+            type.name.lowercase(),
+            bitmapForAi
+        ) { result ->
+            isWritingAi = false
+            result.onSuccess { generated ->
+                if (title.isBlank() && generated.title.isNotBlank()) title = generated.title
+                if (caption.isBlank() && generated.caption.isNotBlank()) caption = generated.caption
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (initialMedia != null) {
+            triggerAutoAi(initialMedia.first, initialMedia.second.base64, initialMedia.second.thumbnailBase64)
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose { voiceRecorder.cancel() }
@@ -1008,6 +1070,7 @@ private fun AddMemoryDialog(
                     mediaSizeBytes = media.sizeBytes
                     durationSec = null
                     selectedType = MemoryType.PHOTO
+                    triggerAutoAi(MemoryType.PHOTO, media.base64, media.thumbnailBase64)
                 }.onFailure { onPickError(it.localizedMessage ?: "Failed to attach photo.") }
             }
         }
@@ -1025,6 +1088,7 @@ private fun AddMemoryDialog(
                     mediaSizeBytes = media.sizeBytes
                     durationSec = media.durationSec
                     selectedType = MemoryType.VIDEO
+                    triggerAutoAi(MemoryType.VIDEO, media.base64, media.thumbnailBase64)
                 }.onFailure { onPickError(it.localizedMessage ?: "Failed to attach video.") }
             }
         }
@@ -1109,14 +1173,14 @@ private fun AddMemoryDialog(
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it.take(100) },
-                    label = { Text("Title") },
+                    label = { Text("Title (auto-filled if blank)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("memory_title_input")
                 )
                 OutlinedTextField(
                     value = caption,
                     onValueChange = { caption = it.take(1000) },
-                    label = { Text("Story or note") },
+                    label = { Text("Story or note (optional)") },
                     minLines = 2,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth().testTag("memory_caption_input")
@@ -1230,6 +1294,7 @@ private fun AddMemoryDialog(
                                     mediaSizeBytes = media.sizeBytes
                                     durationSec = dur
                                     selectedType = MemoryType.VOICE
+                                    triggerAutoAi(MemoryType.VOICE, media.base64, null)
                                 }.onFailure { onPickError(it.localizedMessage ?: "Recording failed.") }
                             } else {
                                 val granted = ContextCompat.checkSelfPermission(
@@ -1266,24 +1331,28 @@ private fun AddMemoryDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val clean = title.trim()
-                    if (clean.isEmpty()) {
-                        onPickError("Please give this memory a title.")
-                    } else {
-                        onSave(
-                            clean,
-                            caption.trim(),
-                            selectedType,
-                            selectedDateMillis,
-                            mediaBase64,
-                            thumbBase64,
-                            mediaMime,
-                            durationSec
-                        )
+                    val autoTitle = when (selectedType) {
+                        MemoryType.PHOTO -> "Captured photo"
+                        MemoryType.VIDEO -> "Video moment"
+                        MemoryType.VOICE -> "Voice memory"
+                        else -> "Sweet moment"
                     }
+                    val finalTitle = title.trim().ifBlank {
+                        "$autoTitle • ${MediaUtils.formatDate(selectedDateMillis)}"
+                    }
+                    onSave(
+                        finalTitle,
+                        caption.trim(),
+                        selectedType,
+                        selectedDateMillis,
+                        mediaBase64,
+                        thumbBase64,
+                        mediaMime,
+                        durationSec
+                    )
                 },
                 modifier = Modifier.testTag("save_memory_button")
-            ) { Text("Save") }
+            ) { Text("Save memory") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }

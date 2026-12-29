@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -87,8 +88,26 @@ class JustUsViewModel(
     private var gamesBaselineReady = false
     private val lastGameUpdateMs = mutableMapOf<String, Long>()
     private var lastRingingCallId: String? = null
+    private var lastRingingCallerName: String = "Partner"
+    private var lastRingingCallType: CallType = CallType.AUDIO
+    private val handledCallIds = mutableSetOf<String>()
     private var lastSyncedMusicKey: String? = null
     private var lastSyncedActivityKey: String? = null
+    private val syncedCoupleIds = mutableSetOf<String>()
+
+    private val _olderMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    private val _hasMoreMessages = MutableStateFlow(false)
+    val hasMoreMessages: StateFlow<Boolean> = _hasMoreMessages.asStateFlow()
+    private val _isLoadingOlderMessages = MutableStateFlow(false)
+    val isLoadingOlderMessages: StateFlow<Boolean> = _isLoadingOlderMessages.asStateFlow()
+    private var messagesPaginationPrimedCoupleId: String? = null
+
+    private val _olderMemories = MutableStateFlow<List<MemoryItem>>(emptyList())
+    private val _hasMoreMemories = MutableStateFlow(false)
+    val hasMoreMemories: StateFlow<Boolean> = _hasMoreMemories.asStateFlow()
+    private val _isLoadingOlderMemories = MutableStateFlow(false)
+    val isLoadingOlderMemories: StateFlow<Boolean> = _isLoadingOlderMemories.asStateFlow()
+    private var memoriesPaginationPrimedCoupleId: String? = null
 
     val callCoordinator = CallSessionCoordinator(
         context = appContext,
@@ -115,7 +134,7 @@ class JustUsViewModel(
     val coupleSpace: StateFlow<UiState<CoupleSpace?>> =
         repository.observeCoupleSpace(currentUserId)
             .map { couple ->
-                if (couple != null && couple.memberUids.size == 2) {
+                if (couple != null && couple.memberUids.size == 2 && syncedCoupleIds.add(couple.id)) {
                     viewModelScope.launch { repository.syncPreJoinMemberUids(couple) }
                 }
                 couple
@@ -132,15 +151,63 @@ class JustUsViewModel(
     val messages: StateFlow<UiState<List<ChatMessage>>> =
         coupleSpace.flatMapLatest { state ->
             val couple = (state as? UiState.Success)?.data
-            if (couple == null) flowOf(emptyList())
-            else repository.observeMessages(couple.id, currentUserId)
+            if (couple == null) {
+                messagesPaginationPrimedCoupleId = null
+                _olderMessages.value = emptyList()
+                _hasMoreMessages.value = false
+                flowOf(emptyList())
+            } else {
+                if (messagesPaginationPrimedCoupleId != couple.id) {
+                    messagesPaginationPrimedCoupleId = null
+                    _olderMessages.value = emptyList()
+                    _hasMoreMessages.value = false
+                }
+                combine(
+                    repository.observeMessages(couple.id, currentUserId),
+                    _olderMessages
+                ) { live, older ->
+                    if (messagesPaginationPrimedCoupleId != couple.id) {
+                        messagesPaginationPrimedCoupleId = couple.id
+                        _hasMoreMessages.value = live.size >= JustUsRepository.MESSAGES_PAGE_SIZE
+                    } else if (older.isEmpty() && live.size >= JustUsRepository.MESSAGES_PAGE_SIZE) {
+                        _hasMoreMessages.value = true
+                    }
+                    if (older.isEmpty()) live
+                    else (older + live).distinctBy { it.id }
+                        .sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+                }
+            }
         }.toUiStateFlow("Failed to load messages")
 
     val memories: StateFlow<UiState<List<MemoryItem>>> =
         coupleSpace.flatMapLatest { state ->
             val couple = (state as? UiState.Success)?.data
-            if (couple == null) flowOf(emptyList())
-            else repository.observeMemories(couple.id, currentUserId)
+            if (couple == null) {
+                memoriesPaginationPrimedCoupleId = null
+                _olderMemories.value = emptyList()
+                _hasMoreMemories.value = false
+                flowOf(emptyList())
+            } else {
+                if (memoriesPaginationPrimedCoupleId != couple.id) {
+                    memoriesPaginationPrimedCoupleId = null
+                    _olderMemories.value = emptyList()
+                    _hasMoreMemories.value = false
+                }
+                combine(
+                    repository.observeMemories(couple.id, currentUserId),
+                    _olderMemories
+                ) { live, older ->
+                    if (memoriesPaginationPrimedCoupleId != couple.id) {
+                        memoriesPaginationPrimedCoupleId = couple.id
+                        _hasMoreMemories.value = live.size >= JustUsRepository.MEMORIES_PAGE_SIZE
+                    } else if (older.isEmpty() && live.size >= JustUsRepository.MEMORIES_PAGE_SIZE) {
+                        _hasMoreMemories.value = true
+                    }
+                    if (older.isEmpty()) live
+                    else (live + older).distinctBy { it.id }
+                        .sortedByDescending { it.dateMillis }
+                }
+            }
         }.toUiStateFlow("Failed to load memories")
 
     val specialDates: StateFlow<UiState<List<SpecialDate>>> =
@@ -200,6 +267,8 @@ class JustUsViewModel(
                             val callerLabel = activeLocalPrefs.partnerNickname.ifBlank {
                                 incoming.callerName.ifBlank { activePartnerName }
                             }
+                            lastRingingCallerName = callerLabel
+                            lastRingingCallType = incoming.parsedCallType
                             if (NotificationDedupStore.markCallNotified(appContext, incoming.id)) {
                                 JustUsNotificationManager.showIncomingCallNotification(
                                     context = appContext,
@@ -212,8 +281,18 @@ class JustUsViewModel(
                             }
                         }
                     } else if (lastRingingCallId != null) {
+                        val endedCallId = lastRingingCallId!!
                         lastRingingCallId = null
                         JustUsNotificationManager.cancelIncomingCallNotification(appContext)
+                        val activeCallId = callCoordinator.state.value.activeCall?.id
+                        if (activeCallId != endedCallId && endedCallId !in handledCallIds) {
+                            JustUsNotificationManager.showMissedCallNotification(
+                                context = appContext,
+                                partnerName = lastRingingCallerName,
+                                callType = lastRingingCallType,
+                                prefs = activeLocalPrefs
+                            )
+                        }
                     }
                 }
         }
@@ -272,7 +351,8 @@ class JustUsViewModel(
                         partnerName = senderLabel,
                         emoji = newestPartnerTouch.emoji,
                         label = newestPartnerTouch.label,
-                        prefs = activeLocalPrefs
+                        prefs = activeLocalPrefs,
+                        coupleId = currentCouple()?.id
                     )
                 }
             }
@@ -299,7 +379,8 @@ class JustUsViewModel(
                             context = appContext,
                             partnerName = senderLabel,
                             noteText = doodle.noteText,
-                            prefs = activeLocalPrefs
+                            prefs = activeLocalPrefs,
+                            coupleId = currentCouple()?.id
                         )
                     }
                 }
@@ -424,16 +505,43 @@ class JustUsViewModel(
         }
     }
 
+    fun deleteSoloSpace() {
+        val couple = currentCouple() ?: return
+        if (couple.memberUids.size != 1 || couple.createdBy != currentUserId) {
+            _toastMessage.tryEmit("Only an unpaired space you created can be deleted.")
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deleteSoloSpace(couple, clearUserCoupleId = true)
+                .onSuccess {
+                    syncedCoupleIds.remove(couple.id)
+                    _toastMessage.tryEmit("Space deleted — you can now enter your partner's code!")
+                }.onFailure { err ->
+                    _toastMessage.tryEmit(friendlyFirestoreMessage(err))
+                }
+            _isBusy.value = false
+        }
+    }
+
     fun joinSpace(code: String) {
         val profile = currentProfile()
+        val solo = currentCouple()?.takeIf { it.memberUids.size == 1 && it.createdBy == currentUserId }
         viewModelScope.launch {
             _isBusy.value = true
             repository.joinCoupleWithInvite(
                 rawCode = code,
                 displayName = profile?.displayName ?: "My Love",
-                avatarBase64 = profile?.avatarBase64
+                avatarBase64 = profile?.avatarBase64,
+                currentSoloSpace = solo
             ).onSuccess {
-                _toastMessage.tryEmit("Welcome to your private space together!")
+                if (solo != null) {
+                    syncedCoupleIds.remove(solo.id)
+                }
+                _toastMessage.tryEmit(
+                    if (solo != null) "Switched into your partner's space together!"
+                    else "Welcome to your private space together!"
+                )
             }.onFailure { err ->
                 _toastMessage.tryEmit(friendlyFirestoreMessage(err))
             }
@@ -596,10 +704,32 @@ class JustUsViewModel(
         }
     }
 
+    fun loadOlderMessages() {
+        val couple = currentCouple() ?: return
+        if (_isLoadingOlderMessages.value || !_hasMoreMessages.value) return
+        val currentList = (messages.value as? UiState.Success)?.data.orEmpty()
+        val oldestTs = currentList.firstNotNullOfOrNull { it.createdAt } ?: return
+        viewModelScope.launch {
+            _isLoadingOlderMessages.value = true
+            repository.loadOlderMessages(couple.id, currentUserId, oldestTs)
+                .onSuccess { (olderPage, hasMore) ->
+                    // Register IDs before merging so notification watcher never alerts on history
+                    knownMessageIds.addAll(olderPage.map { it.id })
+                    _olderMessages.value = (olderPage + _olderMessages.value).distinctBy { it.id }
+                    _hasMoreMessages.value = hasMore
+                }
+                .onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
+            _isLoadingOlderMessages.value = false
+        }
+    }
+
     fun deleteMessage(messageId: String) {
         val couple = currentCouple() ?: return
         viewModelScope.launch {
             repository.deleteMessage(couple.id, messageId)
+                .onSuccess {
+                    _olderMessages.value = _olderMessages.value.filterNot { it.id == messageId }
+                }
                 .onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
         }
     }
@@ -919,10 +1049,30 @@ class JustUsViewModel(
         }
     }
 
+    fun loadOlderMemories() {
+        val couple = currentCouple() ?: return
+        if (_isLoadingOlderMemories.value || !_hasMoreMemories.value) return
+        val currentList = (memories.value as? UiState.Success)?.data.orEmpty()
+        val oldestDateMillis = currentList.minOfOrNull { it.dateMillis } ?: return
+        viewModelScope.launch {
+            _isLoadingOlderMemories.value = true
+            repository.loadOlderMemories(couple.id, currentUserId, oldestDateMillis)
+                .onSuccess { (olderPage, hasMore) ->
+                    _olderMemories.value = (_olderMemories.value + olderPage).distinctBy { it.id }
+                    _hasMoreMemories.value = hasMore
+                }
+                .onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
+            _isLoadingOlderMemories.value = false
+        }
+    }
+
     fun deleteMemory(memoryId: String) {
         val couple = currentCouple() ?: return
         viewModelScope.launch {
             repository.deleteMemory(couple.id, memoryId)
+                .onSuccess {
+                    _olderMemories.value = _olderMemories.value.filterNot { it.id == memoryId }
+                }
                 .onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
         }
     }
@@ -974,9 +1124,18 @@ class JustUsViewModel(
     // --- Call Actions ---
 
     fun startCall(callType: CallType) = callCoordinator.startOutgoingCall(callType)
-    fun acceptCall(call: CallSession, withVideo: Boolean) = callCoordinator.acceptIncomingCall(call, withVideo)
-    fun acceptCallById(callId: String) = callCoordinator.acceptIncomingCallById(callId)
-    fun declineCall(call: CallSession) = callCoordinator.declineIncomingCall(call)
+    fun acceptCall(call: CallSession, withVideo: Boolean) {
+        handledCallIds.add(call.id)
+        callCoordinator.acceptIncomingCall(call, withVideo)
+    }
+    fun acceptCallById(callId: String) {
+        handledCallIds.add(callId)
+        callCoordinator.acceptIncomingCallById(callId)
+    }
+    fun declineCall(call: CallSession) {
+        handledCallIds.add(call.id)
+        callCoordinator.declineIncomingCall(call)
+    }
     fun hangUpCall() = callCoordinator.hangUp()
     fun toggleMicMute() = callCoordinator.toggleMicMute()
     fun toggleSpeakerphone() = callCoordinator.toggleSpeakerphone()

@@ -37,11 +37,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
@@ -50,8 +53,10 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SettingsEthernet
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -59,7 +64,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -101,6 +108,7 @@ import com.example.data.MediaUtils
 import com.example.data.NotifSoundStyle
 import com.example.data.RingtoneStyle
 import com.example.data.UserProfile
+import com.example.data.VibrationPattern
 import com.example.notifications.JustUsNotificationManager
 import com.example.ui.components.InviteCodeDisplayCard
 import com.example.ui.components.PartnerAvatar
@@ -125,6 +133,7 @@ fun UsScreen(
     onCreateSpace: () -> Unit,
     onRegenerateInvite: () -> Unit,
     onJoinSpace: (String) -> Unit,
+    onDeleteSoloSpace: () -> Unit = {},
     onUpdateProfile: (name: String, avatarBase64: String?) -> Unit,
     onUpdateSpaceCustomization: (spaceTitle: String, spaceMotto: String) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
@@ -134,11 +143,17 @@ fun UsScreen(
     onSetPartnerNickname: (String) -> Unit,
     onSetAutoSaveCallMoments: (Boolean) -> Unit,
     onSetAutoSaveChatMoments: (Boolean) -> Unit,
+    onSetAutoAiCaptionMemories: (Boolean) -> Unit = {},
     onSetRingtoneStyle: (RingtoneStyle) -> Unit,
     onSetNotifSoundStyle: (NotifSoundStyle) -> Unit,
     onSetNotificationsEnabled: (Boolean) -> Unit,
     onSetBackgroundAlertsEnabled: (Boolean) -> Unit = {},
     onSetVibrationEnabled: (Boolean) -> Unit,
+    onSetVibrationPattern: (VibrationPattern) -> Unit = {},
+    onSetQuietHoursEnabled: (Boolean) -> Unit = {},
+    onSetQuietHours: (Int, Int) -> Unit = { _, _ -> },
+    onSetQuietAllowCalls: (Boolean) -> Unit = {},
+    onSetAlertCategory: (String, Boolean) -> Unit = { _, _ -> },
     onOpenDoodle: () -> Unit,
     onSetTurnConfig: (url: String, username: String, credential: String) -> Unit,
     onSignOut: () -> Unit,
@@ -186,6 +201,7 @@ fun UsScreen(
 
     var showTurnDialog by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
+    var showDeleteSpaceConfirm by remember { mutableStateOf(false) }
     var draftTurnUrl by remember(localPrefs.turnServerUrl) { mutableStateOf(localPrefs.turnServerUrl) }
     var draftTurnUser by remember(localPrefs.turnUsername) { mutableStateOf(localPrefs.turnUsername) }
     var draftTurnPass by remember(localPrefs.turnCredential) { mutableStateOf(localPrefs.turnCredential) }
@@ -425,6 +441,45 @@ fun UsScreen(
                                         Spacer(Modifier.width(6.dp))
                                         Text("Generate new invitation code")
                                     }
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                                    Text(
+                                        text = "Both created a space? Enter your partner's code to switch right in — your empty solo space will be cleaned up automatically.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    OutlinedTextField(
+                                        value = inviteInput,
+                                        onValueChange = { inviteInput = it.uppercase().take(14) },
+                                        label = { Text("Partner's invitation code") },
+                                        placeholder = { Text(stringResource(R.string.invite_code_placeholder)) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth().testTag("invite_code_input_switch")
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val codeToJoin = inviteInput
+                                            inviteInput = ""
+                                            onJoinSpace(codeToJoin)
+                                        },
+                                        enabled = !isBusy && inviteInput.trim().length >= 12,
+                                        modifier = Modifier.fillMaxWidth().testTag("switch_space_button")
+                                    ) {
+                                        Text("Switch to partner's space")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showDeleteSpaceConfirm = true },
+                                        enabled = !isBusy,
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error
+                                        ),
+                                        modifier = Modifier.fillMaxWidth().testTag("delete_solo_space_button")
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Delete this space")
+                                    }
                                 } else {
                                     Surface(
                                         shape = RoundedCornerShape(18.dp),
@@ -614,14 +669,21 @@ fun UsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Text("Calls & automatic memories", style = MaterialTheme.typography.titleMedium)
+                                Column {
+                                    Text("Calls & automatic memories", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "Works automatically — just call, chat, or snap!",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                     Text("Auto-save call moments", style = MaterialTheme.typography.bodyMedium)
                                     Text(
                                         "Saves a snapshot during video/screen calls & a milestone card after calls > 15s.",
@@ -640,7 +702,7 @@ fun UsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                     Text("Auto-save chat highlights", style = MaterialTheme.typography.bodyMedium)
                                     Text(
                                         "Automatically archives photos, voice notes & Love Notes you send in chat.",
@@ -654,20 +716,23 @@ fun UsScreen(
                                     modifier = Modifier.testTag("toggle_auto_save_chat")
                                 )
                             }
-                            OutlinedButton(
-                                onClick = {
-                                    draftTurnUrl = localPrefs.turnServerUrl
-                                    draftTurnUser = localPrefs.turnUsername
-                                    draftTurnPass = localPrefs.turnCredential
-                                    showTurnDialog = true
-                                },
-                                modifier = Modifier.fillMaxWidth().testTag("turn_config_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(Icons.Rounded.SettingsEthernet, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    if (localPrefs.turnServerUrl.isBlank()) "Configure optional TURN relay"
-                                    else "TURN relay configured ✓"
+                                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                    Text("Auto AI titles & captions", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "Automatically writes romantic titles & stories whenever you attach a photo or clip.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = localPrefs.autoAiCaptionMemories,
+                                    onCheckedChange = onSetAutoAiCaptionMemories,
+                                    modifier = Modifier.testTag("toggle_auto_ai_captions")
                                 )
                             }
                         }
@@ -818,7 +883,176 @@ fun UsScreen(
                                 )
                             }
 
-                            Text("Call ringtone (tap to preview)", style = MaterialTheme.typography.labelLarge)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Vibration, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                Text("Vibration pattern (tap to feel)", style = MaterialTheme.typography.labelLarge)
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                VibrationPattern.entries.forEach { pattern ->
+                                    FilterChip(
+                                        selected = localPrefs.vibrationPattern == pattern,
+                                        onClick = {
+                                            onSetVibrationPattern(pattern)
+                                            JustUsSoundManager.previewVibrationPattern(context, pattern)
+                                        },
+                                        label = { Text(pattern.label) },
+                                        modifier = Modifier.testTag("vib_pattern_${pattern.name.lowercase()}")
+                                    )
+                                }
+                            }
+
+                            Text("Alert categories", style = MaterialTheme.typography.labelLarge)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    Triple("calls", "Calls", localPrefs.alertCallsEnabled),
+                                    Triple("messages", "Messages", localPrefs.alertMessagesEnabled),
+                                    Triple("touches", "Touches", localPrefs.alertTouchesEnabled),
+                                    Triple("doodles", "Doodles", localPrefs.alertDoodlesEnabled),
+                                    Triple("games", "Games", localPrefs.alertGamesEnabled)
+                                ).forEach { (key, label, enabled) ->
+                                    FilterChip(
+                                        selected = enabled,
+                                        onClick = { onSetAlertCategory(key, !enabled) },
+                                        label = { Text(label) },
+                                        leadingIcon = if (enabled) {
+                                            { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                        } else null,
+                                        modifier = Modifier.testTag("alert_cat_$key")
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Bedtime, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Column {
+                                        Text("Quiet hours", style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            "Mute chimes while you sleep (${formatHour12(localPrefs.quietStartHour)} – ${formatHour12(localPrefs.quietEndHour)}).",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = localPrefs.quietHoursEnabled,
+                                    onCheckedChange = onSetQuietHoursEnabled,
+                                    modifier = Modifier.testTag("toggle_quiet_hours")
+                                )
+                            }
+
+                            if (localPrefs.quietHoursEnabled) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 8.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text("Start", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center
+                                            ) {
+                                                IconButton(
+                                                    onClick = { onSetQuietHours((localPrefs.quietStartHour + 23) % 24, localPrefs.quietEndHour) },
+                                                    modifier = Modifier.testTag("quiet_start_minus")
+                                                ) {
+                                                    Icon(Icons.Rounded.Remove, contentDescription = "Earlier start hour")
+                                                }
+                                                Text(
+                                                    formatHour12(localPrefs.quietStartHour),
+                                                    style = MaterialTheme.typography.labelLarge
+                                                )
+                                                IconButton(
+                                                    onClick = { onSetQuietHours((localPrefs.quietStartHour + 1) % 24, localPrefs.quietEndHour) },
+                                                    modifier = Modifier.testTag("quiet_start_plus")
+                                                ) {
+                                                    Icon(Icons.Rounded.Add, contentDescription = "Later start hour")
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 8.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text("End", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center
+                                            ) {
+                                                IconButton(
+                                                    onClick = { onSetQuietHours(localPrefs.quietStartHour, (localPrefs.quietEndHour + 23) % 24) },
+                                                    modifier = Modifier.testTag("quiet_end_minus")
+                                                ) {
+                                                    Icon(Icons.Rounded.Remove, contentDescription = "Earlier end hour")
+                                                }
+                                                Text(
+                                                    formatHour12(localPrefs.quietEndHour),
+                                                    style = MaterialTheme.typography.labelLarge
+                                                )
+                                                IconButton(
+                                                    onClick = { onSetQuietHours(localPrefs.quietStartHour, (localPrefs.quietEndHour + 1) % 24) },
+                                                    modifier = Modifier.testTag("quiet_end_plus")
+                                                ) {
+                                                    Icon(Icons.Rounded.Add, contentDescription = "Later end hour")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        "Let partner calls ring through",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Switch(
+                                        checked = localPrefs.quietAllowCalls,
+                                        onCheckedChange = onSetQuietAllowCalls,
+                                        modifier = Modifier.testTag("toggle_quiet_allow_calls")
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                            Text("Call ringtone — ${RingtoneStyle.entries.size} options (tap to preview)", style = MaterialTheme.typography.labelLarge)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -836,7 +1070,7 @@ fun UsScreen(
                                 }
                             }
 
-                            Text("Message & alert chime (tap to preview)", style = MaterialTheme.typography.labelLarge)
+                            Text("Message & alert chime — ${NotifSoundStyle.entries.size} options (tap to preview)", style = MaterialTheme.typography.labelLarge)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -926,6 +1160,23 @@ fun UsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            TextButton(
+                                onClick = {
+                                    draftTurnUrl = localPrefs.turnServerUrl
+                                    draftTurnUser = localPrefs.turnUsername
+                                    draftTurnPass = localPrefs.turnCredential
+                                    showTurnDialog = true
+                                },
+                                modifier = Modifier.testTag("turn_config_button")
+                            ) {
+                                Icon(Icons.Rounded.SettingsEthernet, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (localPrefs.turnServerUrl.isBlank()) "Advanced call relay (optional)"
+                                    else "Custom call relay active ✓",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
                         }
                     }
                 }
@@ -1078,6 +1329,28 @@ fun UsScreen(
         )
     }
 
+    if (showDeleteSpaceConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteSpaceConfirm = false },
+            title = { Text("Delete this solo space?") },
+            text = { Text("Your invitation code will stop working and any draft items inside this unpaired space will be removed so you can join your partner's space.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteSpaceConfirm = false
+                        onDeleteSoloSpace()
+                    },
+                    modifier = Modifier.testTag("confirm_delete_solo_space")
+                ) {
+                    Text("Delete space", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteSpaceConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     if (showSignOutConfirm) {
         AlertDialog(
             onDismissRequest = { showSignOutConfirm = false },
@@ -1097,3 +1370,14 @@ fun UsScreen(
         )
     }
 }
+
+private fun formatHour12(hour24: Int): String {
+    val h = ((hour24 % 24) + 24) % 24
+    return when {
+        h == 0 -> "12 AM"
+        h < 12 -> "$h AM"
+        h == 12 -> "12 PM"
+        else -> "${h - 12} PM"
+    }
+}
+

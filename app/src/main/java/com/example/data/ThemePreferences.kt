@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -33,9 +34,20 @@ data class LocalPrefs(
     val shareMusicEnabled: Boolean = false,
     val ringtoneStyle: RingtoneStyle = RingtoneStyle.STARLIGHT,
     val notifSoundStyle: NotifSoundStyle = NotifSoundStyle.BLOOM,
+    val vibrationPattern: VibrationPattern = VibrationPattern.HEARTBEAT,
     val notificationsEnabled: Boolean = true,
     val backgroundAlertsEnabled: Boolean = true,
     val vibrationEnabled: Boolean = true,
+    val quietHoursEnabled: Boolean = false,
+    val quietStartHour: Int = 23,
+    val quietEndHour: Int = 8,
+    val quietAllowCalls: Boolean = true,
+    val alertCallsEnabled: Boolean = true,
+    val alertMessagesEnabled: Boolean = true,
+    val alertTouchesEnabled: Boolean = true,
+    val alertDoodlesEnabled: Boolean = true,
+    val alertGamesEnabled: Boolean = true,
+    val autoAiCaptionMemories: Boolean = true,
     val excludedPackages: Set<String> = emptySet(),
     val lastCoupleId: String? = null
 )
@@ -59,9 +71,20 @@ class ThemePreferences(context: Context) {
         val SHARE_MUSIC_ENABLED = booleanPreferencesKey("share_music_enabled")
         val RINGTONE_STYLE = stringPreferencesKey("ringtone_style")
         val NOTIF_SOUND_STYLE = stringPreferencesKey("notif_sound_style")
+        val VIBRATION_PATTERN = stringPreferencesKey("vibration_pattern")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
         val BACKGROUND_ALERTS_ENABLED = booleanPreferencesKey("background_alerts_enabled")
         val VIBRATION_ENABLED = booleanPreferencesKey("vibration_enabled")
+        val QUIET_HOURS_ENABLED = booleanPreferencesKey("quiet_hours_enabled")
+        val QUIET_START_HOUR = intPreferencesKey("quiet_start_hour")
+        val QUIET_END_HOUR = intPreferencesKey("quiet_end_hour")
+        val QUIET_ALLOW_CALLS = booleanPreferencesKey("quiet_allow_calls")
+        val ALERT_CALLS_ENABLED = booleanPreferencesKey("alert_calls_enabled")
+        val ALERT_MESSAGES_ENABLED = booleanPreferencesKey("alert_messages_enabled")
+        val ALERT_TOUCHES_ENABLED = booleanPreferencesKey("alert_touches_enabled")
+        val ALERT_DOODLES_ENABLED = booleanPreferencesKey("alert_doodles_enabled")
+        val ALERT_GAMES_ENABLED = booleanPreferencesKey("alert_games_enabled")
+        val AUTO_AI_CAPTION_MEMORIES = booleanPreferencesKey("auto_ai_caption_memories")
         val EXCLUDED_PACKAGES = stringSetPreferencesKey("excluded_packages")
         val LAST_COUPLE_ID = stringPreferencesKey("last_couple_id")
     }
@@ -84,9 +107,20 @@ class ThemePreferences(context: Context) {
             shareMusicEnabled = prefs[Keys.SHARE_MUSIC_ENABLED] ?: false,
             ringtoneStyle = RingtoneStyle.fromRaw(prefs[Keys.RINGTONE_STYLE]),
             notifSoundStyle = NotifSoundStyle.fromRaw(prefs[Keys.NOTIF_SOUND_STYLE]),
+            vibrationPattern = VibrationPattern.fromRaw(prefs[Keys.VIBRATION_PATTERN]),
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
             backgroundAlertsEnabled = prefs[Keys.BACKGROUND_ALERTS_ENABLED] ?: true,
             vibrationEnabled = prefs[Keys.VIBRATION_ENABLED] ?: true,
+            quietHoursEnabled = prefs[Keys.QUIET_HOURS_ENABLED] ?: false,
+            quietStartHour = prefs[Keys.QUIET_START_HOUR] ?: 23,
+            quietEndHour = prefs[Keys.QUIET_END_HOUR] ?: 8,
+            quietAllowCalls = prefs[Keys.QUIET_ALLOW_CALLS] ?: true,
+            alertCallsEnabled = prefs[Keys.ALERT_CALLS_ENABLED] ?: true,
+            alertMessagesEnabled = prefs[Keys.ALERT_MESSAGES_ENABLED] ?: true,
+            alertTouchesEnabled = prefs[Keys.ALERT_TOUCHES_ENABLED] ?: true,
+            alertDoodlesEnabled = prefs[Keys.ALERT_DOODLES_ENABLED] ?: true,
+            alertGamesEnabled = prefs[Keys.ALERT_GAMES_ENABLED] ?: true,
+            autoAiCaptionMemories = prefs[Keys.AUTO_AI_CAPTION_MEMORIES] ?: true,
             excludedPackages = prefs[Keys.EXCLUDED_PACKAGES] ?: emptySet(),
             lastCoupleId = prefs[Keys.LAST_COUPLE_ID]
         )
@@ -165,6 +199,41 @@ class ThemePreferences(context: Context) {
 
     suspend fun setVibrationEnabled(enabled: Boolean) {
         appContext.justUsDataStore.edit { it[Keys.VIBRATION_ENABLED] = enabled }
+    }
+
+    suspend fun setVibrationPattern(pattern: VibrationPattern) {
+        appContext.justUsDataStore.edit { it[Keys.VIBRATION_PATTERN] = pattern.name }
+    }
+
+    suspend fun setQuietHoursEnabled(enabled: Boolean) {
+        appContext.justUsDataStore.edit { it[Keys.QUIET_HOURS_ENABLED] = enabled }
+    }
+
+    suspend fun setQuietHours(startHour: Int, endHour: Int) {
+        appContext.justUsDataStore.edit {
+            it[Keys.QUIET_START_HOUR] = startHour.coerceIn(0, 23)
+            it[Keys.QUIET_END_HOUR] = endHour.coerceIn(0, 23)
+        }
+    }
+
+    suspend fun setQuietAllowCalls(allow: Boolean) {
+        appContext.justUsDataStore.edit { it[Keys.QUIET_ALLOW_CALLS] = allow }
+    }
+
+    suspend fun setAlertCategory(category: String, enabled: Boolean) {
+        appContext.justUsDataStore.edit { prefs ->
+            when (category) {
+                "calls" -> prefs[Keys.ALERT_CALLS_ENABLED] = enabled
+                "messages" -> prefs[Keys.ALERT_MESSAGES_ENABLED] = enabled
+                "touches" -> prefs[Keys.ALERT_TOUCHES_ENABLED] = enabled
+                "doodles" -> prefs[Keys.ALERT_DOODLES_ENABLED] = enabled
+                "games" -> prefs[Keys.ALERT_GAMES_ENABLED] = enabled
+            }
+        }
+    }
+
+    suspend fun setAutoAiCaptionMemories(enabled: Boolean) {
+        appContext.justUsDataStore.edit { it[Keys.AUTO_AI_CAPTION_MEMORIES] = enabled }
     }
 
     suspend fun toggleExcludedPackage(packageName: String) {

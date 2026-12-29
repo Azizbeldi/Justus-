@@ -13,6 +13,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import com.example.data.NotifSoundStyle
 import com.example.data.RingtoneStyle
+import com.example.data.VibrationPattern
 
 /**
  * Manages JustUs custom synthesized ringtones and notification chimes,
@@ -84,7 +85,43 @@ object JustUsSoundManager {
             fallbackSystemRingtone(appCtx)
         }
         if (vibrate) {
-            startRingVibration(appCtx)
+            startRingVibration(appCtx, VibrationPattern.HEARTBEAT)
+        }
+    }
+
+    fun startIncomingRingtone(
+        context: Context,
+        style: RingtoneStyle,
+        vibrate: Boolean,
+        vibrationPattern: VibrationPattern
+    ) {
+        stopPlayback()
+        val appCtx = context.applicationContext
+        val resId = ringtoneRawResId(appCtx, style)
+        if (resId != null) {
+            runCatching {
+                val uri = Uri.parse("${ContentResolver.SCHEME_ANDROID_RESOURCE}://${appCtx.packageName}/$resId")
+                MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    setDataSource(appCtx, uri)
+                    isLooping = true
+                    prepare()
+                    start()
+                    activePlayer = this
+                }
+            }.onFailure {
+                fallbackSystemRingtone(appCtx)
+            }
+        } else {
+            fallbackSystemRingtone(appCtx)
+        }
+        if (vibrate && vibrationPattern != VibrationPattern.OFF) {
+            startRingVibration(appCtx, vibrationPattern)
         }
     }
 
@@ -219,10 +256,11 @@ object JustUsSoundManager {
         }
     }
 
-    fun startRingVibration(context: Context) {
+    fun startRingVibration(context: Context, patternStyle: VibrationPattern = VibrationPattern.HEARTBEAT) {
+        if (patternStyle == VibrationPattern.OFF || patternStyle.callPattern.isEmpty()) return
         runCatching {
             val vibrator = getVibrator(context) ?: return
-            val pattern = longArrayOf(0, 500, 350, 200, 900)
+            val pattern = patternStyle.callPattern
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0))
             } else {
@@ -236,16 +274,23 @@ object JustUsSoundManager {
         runCatching { getVibrator(context)?.cancel() }
     }
 
-    fun pulseShortVibration(context: Context) {
+    fun pulseShortVibration(context: Context, patternStyle: VibrationPattern = VibrationPattern.HEARTBEAT) {
+        if (patternStyle == VibrationPattern.OFF || patternStyle.alertPattern.isEmpty()) return
         runCatching {
             val vibrator = getVibrator(context) ?: return
+            val pattern = patternStyle.alertPattern
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(VibrationEffect.createOneShot(110, VibrationEffect.DEFAULT_AMPLITUDE))
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
             } else {
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(110)
+                vibrator.vibrate(pattern, -1)
             }
         }
+    }
+
+    fun previewVibrationPattern(context: Context, patternStyle: VibrationPattern) {
+        stopVibration(context)
+        pulseShortVibration(context, patternStyle)
     }
 
     private fun getVibrator(context: Context): Vibrator? =

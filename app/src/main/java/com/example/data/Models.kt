@@ -315,6 +315,12 @@ enum class RingtoneStyle(val label: String, val rawName: String?) {
     STARLIGHT("Starlight", "ringtone_starlight"),
     HEARTBEAT("Heartbeat", "ringtone_heartbeat"),
     VELVET("Velvet", "ringtone_velvet"),
+    LULLABY("Lullaby", "ringtone_lullaby"),
+    HARP("Sunset Harp", "ringtone_harp"),
+    BELLS("Dream Bells", "ringtone_bells"),
+    PIANO("Warm Piano", "ringtone_piano"),
+    MARIMBA("Marimba Love", "ringtone_marimba"),
+    CLASSIC("Classic Ring", "ringtone_classic"),
     SYSTEM("System", null);
 
     companion object {
@@ -327,11 +333,53 @@ enum class NotifSoundStyle(val label: String, val rawName: String?) {
     BLOOM("Bloom", "notif_bloom"),
     SPARKLE("Sparkle", "notif_sparkle"),
     BUBBLE("Bubble", "notif_bubble"),
+    DROP("Crystal Drop", "notif_drop"),
+    POP("Sweet Kiss", "notif_pop"),
+    PULSE("Heart Pulse", "notif_pulse"),
+    CHIME("Wind Chime", "notif_chime"),
+    DING("Soft Ding", "notif_ding"),
     SYSTEM("System", null);
 
     companion object {
         fun fromRaw(raw: String?): NotifSoundStyle =
             entries.firstOrNull { it.name == raw } ?: BLOOM
+    }
+}
+
+enum class VibrationPattern(
+    val label: String,
+    val callPattern: LongArray,
+    val alertPattern: LongArray
+) {
+    HEARTBEAT(
+        label = "Heartbeat",
+        callPattern = longArrayOf(0, 140, 110, 180, 680),
+        alertPattern = longArrayOf(0, 120, 90, 160)
+    ),
+    GENTLE(
+        label = "Gentle",
+        callPattern = longArrayOf(0, 320, 600),
+        alertPattern = longArrayOf(0, 90)
+    ),
+    SPARKLE(
+        label = "Sparkle",
+        callPattern = longArrayOf(0, 80, 70, 80, 70, 80, 620),
+        alertPattern = longArrayOf(0, 70, 60, 70, 60, 70)
+    ),
+    WAVE(
+        label = "Wave",
+        callPattern = longArrayOf(0, 480, 260, 260, 560),
+        alertPattern = longArrayOf(0, 180, 80, 90)
+    ),
+    OFF(
+        label = "Off",
+        callPattern = longArrayOf(),
+        alertPattern = longArrayOf()
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): VibrationPattern =
+            entries.firstOrNull { it.name == raw } ?: HEARTBEAT
     }
 }
 

@@ -350,6 +350,10 @@ private fun JustUsAuthenticatedShell(
     val gamesState by viewModel.games.collectAsStateWithLifecycle()
     val callState by viewModel.callState.collectAsStateWithLifecycle()
     val aiGamePackState by viewModel.aiGamePackState.collectAsStateWithLifecycle()
+    val hasMoreMessages by viewModel.hasMoreMessages.collectAsStateWithLifecycle()
+    val isLoadingOlderMessages by viewModel.isLoadingOlderMessages.collectAsStateWithLifecycle()
+    val hasMoreMemories by viewModel.hasMoreMemories.collectAsStateWithLifecycle()
+    val isLoadingOlderMemories by viewModel.isLoadingOlderMemories.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
     val profile = (profileState as? UiState.Success)?.data
@@ -741,6 +745,9 @@ private fun JustUsAuthenticatedShell(
                                     partnerDisplayName = partnerDisplayName,
                                     localPrefs = localPrefs,
                                     messages = messages,
+                                    hasMoreMessages = hasMoreMessages,
+                                    isLoadingOlderMessages = isLoadingOlderMessages,
+                                    onLoadOlderMessages = viewModel::loadOlderMessages,
                                     onSendMessage = { type, body, b64, mime, file, dur, reply, onSent ->
                                         viewModel.sendMessage(
                                             type = type,
@@ -796,6 +803,9 @@ private fun JustUsAuthenticatedShell(
                                     localPrefs = localPrefs,
                                     memories = memories,
                                     dates = dates,
+                                    hasMoreMemories = hasMoreMemories,
+                                    isLoadingOlderMemories = isLoadingOlderMemories,
+                                    onLoadOlderMemories = viewModel::loadOlderMemories,
                                     onAddMemory = { title, caption, type, dateMillis, b64, thumbB64, mime, dur, onSaved ->
                                         viewModel.addMemory(
                                             title = title,
@@ -833,6 +843,7 @@ private fun JustUsAuthenticatedShell(
                                     onCreateSpace = viewModel::createSpace,
                                     onRegenerateInvite = viewModel::regenerateInvite,
                                     onJoinSpace = viewModel::joinSpace,
+                                    onDeleteSoloSpace = viewModel::deleteSoloSpace,
                                     onUpdateProfile = viewModel::updateProfile,
                                     onUpdateSpaceCustomization = viewModel::updateSpaceCustomization,
                                     onSetThemeMode = { mode: ThemeMode ->
@@ -856,6 +867,9 @@ private fun JustUsAuthenticatedShell(
                                     onSetAutoSaveChatMoments = { enabled ->
                                         scope.launch { themePrefs.setAutoSaveChatMoments(enabled) }
                                     },
+                                    onSetAutoAiCaptionMemories = { enabled ->
+                                        scope.launch { themePrefs.setAutoAiCaptionMemories(enabled) }
+                                    },
                                     onSetRingtoneStyle = { style: RingtoneStyle ->
                                         scope.launch { themePrefs.setRingtoneStyle(style) }
                                     },
@@ -870,6 +884,21 @@ private fun JustUsAuthenticatedShell(
                                     },
                                     onSetVibrationEnabled = { enabled ->
                                         scope.launch { themePrefs.setVibrationEnabled(enabled) }
+                                    },
+                                    onSetVibrationPattern = { pattern ->
+                                        scope.launch { themePrefs.setVibrationPattern(pattern) }
+                                    },
+                                    onSetQuietHoursEnabled = { enabled ->
+                                        scope.launch { themePrefs.setQuietHoursEnabled(enabled) }
+                                    },
+                                    onSetQuietHours = { start, end ->
+                                        scope.launch { themePrefs.setQuietHours(start, end) }
+                                    },
+                                    onSetQuietAllowCalls = { allow ->
+                                        scope.launch { themePrefs.setQuietAllowCalls(allow) }
+                                    },
+                                    onSetAlertCategory = { cat, enabled ->
+                                        scope.launch { themePrefs.setAlertCategory(cat, enabled) }
                                     },
                                     onOpenDoodle = { activeSubScreen = JustUsNotificationManager.SCREEN_DOODLE },
                                     onSetTurnConfig = { url, user, pass ->
@@ -923,7 +952,8 @@ private fun JustUsAuthenticatedShell(
             isInPipMode = isInPipMode,
             onEnterPip = onEnterPip,
             ringtoneStyle = localPrefs.ringtoneStyle,
-            vibrationEnabled = localPrefs.vibrationEnabled
+            vibrationEnabled = localPrefs.vibrationEnabled,
+            vibrationPattern = localPrefs.vibrationPattern
         )
     }
 }

@@ -105,6 +105,7 @@ import com.example.data.CoupleFunData
 import com.example.data.CoupleMember
 import com.example.data.MediaUtils
 import com.example.data.RingtoneStyle
+import com.example.data.VibrationPattern
 import com.example.ui.components.PartnerAvatar
 import org.webrtc.EglBase
 import org.webrtc.RendererCommon
@@ -137,7 +138,8 @@ fun CallExperienceLayer(
     isInPipMode: Boolean = false,
     onEnterPip: (() -> Unit)? = null,
     ringtoneStyle: RingtoneStyle = RingtoneStyle.STARLIGHT,
-    vibrationEnabled: Boolean = true
+    vibrationEnabled: Boolean = true,
+    vibrationPattern: VibrationPattern = VibrationPattern.HEARTBEAT
 ) {
     val incoming = callState.incomingCall
     val active = callState.activeCall
@@ -157,6 +159,7 @@ fun CallExperienceLayer(
             partnerAvatar = partner?.avatarBase64,
             ringtoneStyle = ringtoneStyle,
             vibrationEnabled = vibrationEnabled,
+            vibrationPattern = vibrationPattern,
             onAccept = { withVideo -> onAcceptCall(incoming, withVideo) },
             onDecline = { onDeclineCall(incoming) },
             onShowToast = onShowToast
@@ -390,6 +393,7 @@ private fun IncomingCallOverlay(
     partnerAvatar: String?,
     ringtoneStyle: RingtoneStyle,
     vibrationEnabled: Boolean,
+    vibrationPattern: VibrationPattern,
     onAccept: (withVideo: Boolean) -> Unit,
     onDecline: () -> Unit,
     onShowToast: (String) -> Unit
@@ -438,8 +442,8 @@ private fun IncomingCallOverlay(
         }
     }
 
-    DisposableEffect(call.id, ringtoneStyle, vibrationEnabled) {
-        JustUsSoundManager.startIncomingRingtone(context, ringtoneStyle, vibrationEnabled)
+    DisposableEffect(call.id, ringtoneStyle, vibrationEnabled, vibrationPattern) {
+        JustUsSoundManager.startIncomingRingtone(context, ringtoneStyle, vibrationEnabled, vibrationPattern)
         onDispose {
             JustUsSoundManager.stopPlayback(context)
         }

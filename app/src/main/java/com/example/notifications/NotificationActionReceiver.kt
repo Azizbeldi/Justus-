@@ -103,6 +103,30 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                 )
                             ).await()
                     }
+
+                    ACTION_SEND_HEART_BACK -> {
+                        val coupleSnap = db.collection("couples").document(coupleId).get().await()
+                        val memberUids = (coupleSnap.get("memberUids") as? List<*>)
+                            ?.filterIsInstance<String>()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: listOf(uid)
+                        val senderName = Firebase.auth.currentUser?.displayName
+                            ?.trim()?.take(60)?.ifBlank { "My Love" } ?: "My Love"
+                        db.collection("couples").document(coupleId)
+                            .collection("touches")
+                            .add(
+                                mapOf(
+                                    "coupleId" to coupleId,
+                                    "senderUid" to uid,
+                                    "senderName" to senderName,
+                                    "memberUids" to memberUids,
+                                    "emoji" to "❤️",
+                                    "label" to "Sent love back!",
+                                    "createdAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        JustUsNotificationManager.cancelTouchNotification(appCtx)
+                    }
                 }
             } catch (_: Exception) {
                 // Swallow to keep background receiver crash-free
@@ -116,6 +140,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         const val ACTION_REPLY_MESSAGE = "com.example.action.REPLY_MESSAGE"
         const val ACTION_DECLINE_CALL = "com.example.action.DECLINE_CALL"
         const val ACTION_END_CALL = "com.example.action.END_CALL"
+        const val ACTION_SEND_HEART_BACK = "com.example.action.SEND_HEART_BACK"
         const val KEY_REPLY_TEXT = "key_reply_text"
         const val EXTRA_COUPLE_ID = "extra_couple_id"
         const val EXTRA_CALL_ID = "extra_call_id"

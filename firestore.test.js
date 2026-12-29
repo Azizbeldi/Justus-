@@ -134,7 +134,7 @@ test("Create couple, generate invite, atomic partner join, and reject 3rd accoun
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
 
-  // Alice creates couple + member atomically
+  // Alice creates couple + member + invite atomically in one batch
   const createBatch = aliceDb.batch();
   createBatch.set(aliceDb.collection("couples").doc(COUPLE_ID), {
     createdBy: ALICE_UID,
@@ -157,19 +157,15 @@ test("Create couple, generate invite, atomic partner join, and reject 3rd accoun
       updatedAt: past,
     }
   );
+  createBatch.set(aliceDb.collection("invites").doc(INVITE_CODE), {
+    coupleId: COUPLE_ID,
+    createdBy: ALICE_UID,
+    active: true,
+    expiresAt: expires,
+    createdAt: past,
+    updatedAt: past,
+  });
   await assertSucceeds(createBatch.commit());
-
-  // Alice creates single-use invite
-  await assertSucceeds(
-    aliceDb.collection("invites").doc(INVITE_CODE).set({
-      coupleId: COUPLE_ID,
-      createdBy: ALICE_UID,
-      active: true,
-      expiresAt: expires,
-      createdAt: past,
-      updatedAt: past,
-    })
-  );
 
   // Eve cannot enumerate invites
   await assertFails(eveDb.collection("invites").get());
@@ -648,5 +644,240 @@ test("VIDEO memories and chunked media subcollection enforce couple membership",
         createdAt: now,
       })
   );
+
+  // Mismatched chunk document ID rejected
+  await assertFails(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("memories").doc("vid_mem_1")
+      .collection("chunks").doc("wrong_id").set({
+        coupleId: COUPLE_ID,
+        memoryId: "vid_mem_1",
+        chunkIndex: 1,
+        memberUids: [ALICE_UID, BOB_UID],
+        data: "AAAA",
+        createdAt: now,
+      })
+  );
 });
+
+test("Tightened rules block spoofed receipts, unilateral recording, call actor spoofing, and game creator overwrite", async () => {
+  await seedPairedCouple();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  // Cannot spoof partner read receipt at message creation
+  await assertFails(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("messages").doc("spoof_msg").set({
+      coupleId: COUPLE_ID,
+      senderUid: ALICE_UID,
+      senderName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      messageType: "TEXT",
+      body: "Hi",
+      seenByUids: [ALICE_UID, BOB_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Valid message create, then Bob cannot remove Alice's read receipt
+  const msgRef = aliceDb.collection("couples").doc(COUPLE_ID).collection("messages").doc("real_msg");
+  await assertSucceeds(
+    msgRef.set({
+      coupleId: COUPLE_ID,
+      senderUid: ALICE_UID,
+      senderName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      messageType: "TEXT",
+      body: "Hi",
+      seenByUids: [ALICE_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("messages").doc("real_msg").update({
+      seenByUids: [BOB_UID],
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Cannot set favorite=true on memory creation
+  await assertFails(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("memories").doc("fav_spoof").set({
+      coupleId: COUPLE_ID,
+      authorUid: ALICE_UID,
+      authorName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      title: "Test",
+      caption: "Test",
+      memoryType: "NOTE",
+      dateMillis: Date.now() - 1000,
+      favorite: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Call mutual recording consent + actor spoofing checks
+  const callRef = aliceDb.collection("couples").doc(COUPLE_ID).collection("calls").doc("call_sec");
+  await assertSucceeds(
+    callRef.set({
+      coupleId: COUPLE_ID,
+      callerUid: ALICE_UID,
+      callerName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      callType: "AUDIO",
+      status: "RINGING",
+      offerSeq: 1,
+      answerSeq: 0,
+      audioMutedUids: [],
+      cameraMutedUids: [ALICE_UID],
+      recordingConsentUids: [],
+      recordingActive: false,
+      liveReactionSeq: 0,
+      durationSec: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  // Unilateral recordingActive=true denied
+  await assertFails(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("calls").doc("call_sec").update({
+      recordingConsentUids: [ALICE_UID],
+      recordingActive: true,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  // Spoofed liveReactionSenderUid denied
+  await assertFails(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("calls").doc("call_sec").update({
+      liveReactionEmoji: "❤️",
+      liveReactionSenderUid: ALICE_UID,
+      liveReactionSeq: 1,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  // Mutual consent recordingActive=true allowed
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("calls").doc("call_sec").update({
+      recordingConsentUids: [ALICE_UID, BOB_UID],
+      recordingActive: true,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Games creatorUid immutability and lastMoveByUid anti-spoof
+  const gameRef = aliceDb.collection("couples").doc(COUPLE_ID).collection("games").doc("tic_tac_toe");
+  await assertSucceeds(
+    gameRef.set({
+      coupleId: COUPLE_ID,
+      creatorUid: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      gameType: "TIC_TAC_TOE",
+      status: "ACTIVE",
+      boardState: "_________",
+      turnUid: ALICE_UID,
+      promptIndex: 0,
+      round: 1,
+      creatorWins: 0,
+      partnerWins: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("games").doc("tic_tac_toe").update({
+      creatorUid: BOB_UID,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("games").doc("tic_tac_toe").update({
+      lastMoveByUid: ALICE_UID,
+      boardState: "X________",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});
+
+test("Solo space deletion and switching into partner space both succeed while outsiders are blocked", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+  // Seed Alice and Bob profiles + solo spaces + invites
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID, email: "alice@example.com", displayName: "Alice", coupleId: "solo_alice", createdAt: now, updatedAt: now,
+    });
+    await db.collection("users").doc(BOB_UID).set({
+      userId: BOB_UID, email: "bob@example.com", displayName: "Bob", coupleId: "solo_bob", createdAt: now, updatedAt: now,
+    });
+    await db.collection("couples").doc("solo_alice").set({
+      createdBy: ALICE_UID, memberUids: [ALICE_UID], activeInviteCode: "LOVE-AAAA-1111", createdAt: now, updatedAt: now,
+    });
+    await db.collection("couples").doc("solo_alice").collection("members").doc(ALICE_UID).set({
+      userId: ALICE_UID, coupleId: "solo_alice", memberUids: [ALICE_UID], displayName: "Alice",
+      typing: false, locationSharingEnabled: false, activitySharingEnabled: false, activityMode: "OFF", updatedAt: now,
+    });
+    await db.collection("invites").doc("LOVE-AAAA-1111").set({
+      coupleId: "solo_alice", createdBy: ALICE_UID, active: true, expiresAt, createdAt: now, updatedAt: now,
+    });
+
+    await db.collection("couples").doc("solo_bob").set({
+      createdBy: BOB_UID, memberUids: [BOB_UID], activeInviteCode: "LOVE-BBBB-2222", createdAt: now, updatedAt: now,
+    });
+    await db.collection("couples").doc("solo_bob").collection("members").doc(BOB_UID).set({
+      userId: BOB_UID, coupleId: "solo_bob", memberUids: [BOB_UID], displayName: "Bob",
+      typing: false, locationSharingEnabled: false, activitySharingEnabled: false, activityMode: "OFF", updatedAt: now,
+    });
+    await db.collection("invites").doc("LOVE-BBBB-2222").set({
+      coupleId: "solo_bob", createdBy: BOB_UID, active: true, expiresAt, createdAt: now, updatedAt: now,
+    });
+  });
+
+  // Eve cannot delete Alice's or Bob's solo space
+  await assertFails(eveDb.collection("couples").doc("solo_alice").delete());
+  await assertFails(eveDb.collection("invites").doc("LOVE-BBBB-2222").delete());
+
+  // Bob joins Alice's space atomically via LOVE-AAAA-1111
+  const joinBatch = bobDb.batch();
+  joinBatch.update(bobDb.collection("invites").doc("LOVE-AAAA-1111"), {
+    active: false, usedBy: BOB_UID, updatedAt: now,
+  });
+  joinBatch.set(bobDb.collection("couples").doc("solo_alice"), {
+    createdBy: ALICE_UID, memberUids: [ALICE_UID, BOB_UID], createdAt: now, updatedAt: now,
+  });
+  joinBatch.set(bobDb.collection("couples").doc("solo_alice").collection("members").doc(BOB_UID), {
+    userId: BOB_UID, coupleId: "solo_alice", memberUids: [ALICE_UID, BOB_UID], displayName: "Bob",
+    typing: false, locationSharingEnabled: false, activitySharingEnabled: false, activityMode: "OFF", updatedAt: now,
+  });
+  joinBatch.update(bobDb.collection("couples").doc("solo_alice").collection("members").doc(ALICE_UID), {
+    memberUids: [ALICE_UID, BOB_UID], updatedAt: now,
+  });
+  joinBatch.update(bobDb.collection("users").doc(BOB_UID), {
+    coupleId: "solo_alice", updatedAt: now,
+  });
+  await assertSucceeds(joinBatch.commit());
+
+  // Bob cleans up his own old solo space (queries own invites + deletes invite, member, solo couple)
+  const bobInvites = await assertSucceeds(
+    bobDb.collection("invites").where("createdBy", "==", BOB_UID).get()
+  );
+  const cleanupBatch = bobDb.batch();
+  bobInvites.docs.filter((d) => d.data().coupleId === "solo_bob").forEach((d) => cleanupBatch.delete(d.ref));
+  cleanupBatch.delete(bobDb.collection("couples").doc("solo_bob").collection("members").doc(BOB_UID));
+  cleanupBatch.delete(bobDb.collection("couples").doc("solo_bob"));
+  await assertSucceeds(cleanupBatch.commit());
+
+  // Once paired (2/2), neither Alice nor Bob can delete the shared couple doc
+  await assertFails(aliceDb.collection("couples").doc("solo_alice").delete());
+  await assertFails(bobDb.collection("couples").doc("solo_alice").delete());
+});
+
+
 

@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -73,6 +74,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -150,6 +152,9 @@ fun ChatScreen(
     partnerDisplayName: String,
     localPrefs: LocalPrefs,
     messages: List<ChatMessage>,
+    hasMoreMessages: Boolean = false,
+    isLoadingOlderMessages: Boolean = false,
+    onLoadOlderMessages: () -> Unit = {},
     onSendMessage: (
         type: MessageType,
         body: String,
@@ -207,9 +212,18 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size, chatEntries.size) {
-        if (chatEntries.isNotEmpty()) {
+    val newestMessageId = messages.lastOrNull()?.id
+    LaunchedEffect(newestMessageId) {
+        if (chatEntries.isNotEmpty() && newestMessageId != null) {
             listState.animateScrollToItem(chatEntries.lastIndex)
+        }
+    }
+
+    val unseenPartnerCount = remember(messages, currentUserId) {
+        messages.count { it.senderUid != currentUserId && currentUserId !in it.seenByUids }
+    }
+    LaunchedEffect(unseenPartnerCount, newestMessageId) {
+        if (unseenPartnerCount > 0) {
             onMarkSeen(messages)
         }
     }
@@ -544,6 +558,36 @@ fun ChatScreen(
                                         bottom = 12.dp
                                     )
                                 ) {
+                                    if (hasMoreMessages) {
+                                        item(key = "load_older_messages_header") {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 6.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                TextButton(
+                                                    onClick = onLoadOlderMessages,
+                                                    enabled = !isLoadingOlderMessages,
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("load_older_messages_button")
+                                                ) {
+                                                    if (isLoadingOlderMessages) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(18.dp),
+                                                            strokeWidth = 2.dp
+                                                        )
+                                                        Spacer(Modifier.width(8.dp))
+                                                    }
+                                                    Text(
+                                                        if (isLoadingOlderMessages) "Loading older messages…"
+                                                        else "Load older messages"
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                     itemsIndexed(
                                         items = chatEntries,
                                         key = { _, entry -> entry.stableKey }

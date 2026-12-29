@@ -393,6 +393,7 @@ service cloud.firestore {
           incoming().keys().hasAll(['coupleId', 'senderUid', 'senderName', 'memberUids', 'messageType', 'body', 'seenByUids', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['coupleId', 'senderUid', 'senderName', 'memberUids', 'messageType', 'body', 'mediaBase64', 'mediaMimeType', 'fileName', 'durationSec', 'replyToId', 'replyToPreview', 'seenByUids', 'createdAt', 'updatedAt']) &&
           incoming().senderUid == request.auth.uid &&
+          incoming().seenByUids == [request.auth.uid] &&
           isValidMessage(incoming(), coupleId) &&
           isCoupleMember(coupleId) &&
           incoming().memberUids.hasAll(get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids) &&
@@ -405,9 +406,12 @@ service cloud.firestore {
           incoming().coupleId == existing().coupleId &&
           incoming().senderUid == existing().senderUid &&
           incoming().createdAt == existing().createdAt && (
-            // Action 1: Either partner updates read receipt
+            // Action 1: Either partner appends their own read receipt (cannot remove existing receipts)
             (request.auth.uid in existing().memberUids &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['seenByUids', 'updatedAt'])) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['seenByUids', 'updatedAt']) &&
+              incoming().seenByUids.hasAll(existing().seenByUids) &&
+              incoming().seenByUids.size() <= 2 &&
+              request.auth.uid in incoming().seenByUids) ||
             // Action 2: Sync memberUids when partner joins
             (isValidMemberSync(existing(), incoming(), coupleId) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
@@ -427,6 +431,7 @@ service cloud.firestore {
           incoming().keys().hasAll(['coupleId', 'authorUid', 'authorName', 'memberUids', 'title', 'caption', 'memoryType', 'dateMillis', 'favorite', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['coupleId', 'authorUid', 'authorName', 'memberUids', 'title', 'caption', 'memoryType', 'mediaBase64', 'thumbnailBase64', 'mediaMimeType', 'chunkCount', 'durationSec', 'dateMillis', 'favorite', 'source', 'sourceRefId', 'createdAt', 'updatedAt']) &&
           incoming().authorUid == request.auth.uid &&
+          incoming().favorite == false &&
           isValidMemory(incoming(), coupleId) &&
           isCoupleMember(coupleId) &&
           incoming().memberUids.hasAll(get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids) &&
@@ -462,11 +467,26 @@ service cloud.firestore {
             isValidId(chunkId) &&
             incoming().keys().hasAll(['coupleId', 'memoryId', 'chunkIndex', 'memberUids', 'data', 'createdAt']) &&
             incoming().keys().hasOnly(['coupleId', 'memoryId', 'chunkIndex', 'memberUids', 'data', 'createdAt']) &&
+            request.auth.uid in incoming().memberUids &&
+            chunkId == 'chunk_' + string(incoming().chunkIndex) &&
             isValidMemoryChunk(incoming(), coupleId, memoryId) &&
             isCoupleMember(coupleId) &&
             exists(/databases/$(database)/documents/couples/$(coupleId)/memories/$(memoryId)) &&
             incoming().memberUids.hasAll(get(/databases/$(database)/documents/couples/$(coupleId)/memories/$(memoryId)).data.memberUids) &&
             get(/databases/$(database)/documents/couples/$(coupleId)/memories/$(memoryId)).data.memberUids.hasAll(incoming().memberUids);
+
+          allow update: if isSignedIn() &&
+            isValidId(coupleId) &&
+            isValidId(memoryId) &&
+            isValidId(chunkId) &&
+            isValidMemoryChunk(incoming(), coupleId, memoryId) &&
+            incoming().coupleId == existing().coupleId &&
+            incoming().memoryId == existing().memoryId &&
+            incoming().chunkIndex == existing().chunkIndex &&
+            incoming().data == existing().data &&
+            incoming().createdAt == existing().createdAt &&
+            isValidMemberSync(existing(), incoming(), coupleId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
 
           allow delete: if isSignedIn() && isValidId(coupleId) && isValidId(memoryId) && isValidId(chunkId) && request.auth.uid in existing().memberUids;
         }
@@ -556,7 +576,19 @@ service cloud.firestore {
             'recordingConsentUids', 'recordingActive', 'liveReactionEmoji',
             'liveReactionSenderUid', 'liveReactionSeq', 'endedByUid',
             'durationSec', 'updatedAt'
-          ]);
+          ]) &&
+          // Require mutual consent before activating call recording
+          (!(incoming().recordingActive == true) || incoming().recordingConsentUids.size() == 2) &&
+          // Prevent spoofing partner as the actor for reactions, hang-up, or screen share
+          (!('liveReactionSenderUid' in incoming().diff(existing()).affectedKeys()) ||
+            !('liveReactionSenderUid' in incoming()) ||
+            incoming().liveReactionSenderUid == request.auth.uid) &&
+          (!('endedByUid' in incoming().diff(existing()).affectedKeys()) ||
+            !('endedByUid' in incoming()) ||
+            incoming().endedByUid == request.auth.uid) &&
+          (!('screenSharingUid' in incoming().diff(existing()).affectedKeys()) ||
+            !('screenSharingUid' in incoming()) ||
+            incoming().screenSharingUid == request.auth.uid);
 
         allow delete: if isSignedIn() && isValidId(coupleId) && isValidId(callId) && request.auth.uid in existing().memberUids;
 
@@ -664,9 +696,14 @@ service cloud.firestore {
           isValidId(coupleId) &&
           isValidId(gameId) &&
           isValidGame(incoming(), coupleId) &&
-          incoming().coupleId == existing().coupleId && (
+          incoming().coupleId == existing().coupleId &&
+          incoming().creatorUid == existing().creatorUid &&
+          incoming().createdAt == existing().createdAt && (
             (request.auth.uid in existing().memberUids &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['creatorUid', 'status', 'boardState', 'turnUid', 'winnerUid', 'promptIndex', 'pickCreator', 'pickPartner', 'round', 'creatorWins', 'partnerWins', 'lastMoveByUid', 'memberUids', 'createdAt', 'updatedAt'])) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'boardState', 'turnUid', 'winnerUid', 'promptIndex', 'pickCreator', 'pickPartner', 'round', 'creatorWins', 'partnerWins', 'lastMoveByUid', 'memberUids', 'updatedAt']) &&
+              (!('lastMoveByUid' in incoming().diff(existing()).affectedKeys()) ||
+                !('lastMoveByUid' in incoming()) ||
+                incoming().lastMoveByUid == request.auth.uid)) ||
             (isValidMemberSync(existing(), incoming(), coupleId) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
           );
@@ -688,8 +725,9 @@ service cloud.firestore {
         incoming().active == true &&
         incoming().expiresAt <= request.time + duration.value(8, 'd') &&
         isValidInvite(incoming()) &&
-        isCoupleMember(incoming().coupleId) &&
-        get(/databases/$(database)/documents/couples/$(incoming().coupleId)).data.memberUids.size() == 1;
+        existsAfter(/databases/$(database)/documents/couples/$(incoming().coupleId)) &&
+        request.auth.uid in getAfter(/databases/$(database)/documents/couples/$(incoming().coupleId)).data.memberUids &&
+        getAfter(/databases/$(database)/documents/couples/$(incoming().coupleId)).data.memberUids.size() == 1;
 
       allow update: if isSignedIn() &&
         isValidInviteCode(inviteCode) &&

@@ -32,6 +32,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -198,15 +199,17 @@ class JustUsBackgroundSyncService : Service() {
 
         val coupleRef = db.collection("couples").document(coupleId)
 
-        // 1. Incoming Calls (fires even when app is closed/locked!)
+        // 1. Incoming & Active Calls (bounded query — avoids reading entire call history)
         registrations += coupleRef.collection("calls")
             .whereArrayContains("memberUids", uid)
+            .whereIn("status", listOf(CallStatus.RINGING.name, CallStatus.ACTIVE.name))
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(2)
             .addSnapshotListener { snap, err ->
                 if (err != null || snap == null) return@addSnapshotListener
                 val calls = snap.toObjects(CallSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 val incomingRinging = calls
-                    .filter { it.parsedStatus == CallStatus.RINGING && it.callerUid != uid }
-                    .maxByOrNull { it.createdAt?.toDate()?.time ?: 0L }
+                    .firstOrNull { it.parsedStatus == CallStatus.RINGING && it.callerUid != uid }
 
                 if (incomingRinging != null) {
                     val ageMs = System.currentTimeMillis() - (incomingRinging.createdAt?.toDate()?.time ?: System.currentTimeMillis())
@@ -222,8 +225,17 @@ class JustUsBackgroundSyncService : Service() {
                             callType = incomingRinging.parsedCallType,
                             prefs = latestPrefs
                         )
-                        if (!NotificationDedupStore.isAppInForeground && latestPrefs.notificationsEnabled) {
-                            JustUsSoundManager.startRingtone(applicationContext, latestPrefs.ringtoneStyle, latestPrefs.vibrationEnabled)
+                        if (!NotificationDedupStore.isAppInForeground &&
+                            latestPrefs.notificationsEnabled &&
+                            latestPrefs.alertCallsEnabled &&
+                            (!JustUsNotificationManager.isInQuietHours(latestPrefs) || latestPrefs.quietAllowCalls)
+                        ) {
+                            JustUsSoundManager.startIncomingRingtone(
+                                applicationContext,
+                                latestPrefs.ringtoneStyle,
+                                latestPrefs.vibrationEnabled,
+                                latestPrefs.vibrationPattern
+                            )
                         }
                     }
                 } else {
@@ -235,13 +247,15 @@ class JustUsBackgroundSyncService : Service() {
                 primedCalls = true
             }
 
-        // 2. Chat Messages & Love Notes (with inline Direct Reply!)
+        // 2. Chat Messages & Love Notes (only latest 1 doc needed for background alerts)
         registrations += coupleRef.collection("messages")
             .whereArrayContains("memberUids", uid)
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(1)
             .addSnapshotListener { snap, err ->
                 if (err != null || snap == null) return@addSnapshotListener
                 val latest = snap.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .maxByOrNull { it.createdAt?.toDate()?.time ?: 0L }
+                    .firstOrNull()
                 if (latest == null) {
                     primedMessages = true
                     return@addSnapshotListener
@@ -272,13 +286,15 @@ class JustUsBackgroundSyncService : Service() {
                 }
             }
 
-        // 3. Love Touches
+        // 3. Love Touches (only latest 1 doc needed)
         registrations += coupleRef.collection("touches")
             .whereArrayContains("memberUids", uid)
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(1)
             .addSnapshotListener { snap, err ->
                 if (err != null || snap == null) return@addSnapshotListener
                 val latest = snap.toObjects(LoveTouch::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .maxByOrNull { it.createdAt?.toDate()?.time ?: 0L }
+                    .firstOrNull()
                 if (latest == null) {
                     primedTouches = true
                     return@addSnapshotListener
@@ -301,13 +317,13 @@ class JustUsBackgroundSyncService : Service() {
                 }
             }
 
-        // 4. Shared Lock-Screen / Home-Screen Doodles (updates widget LIVE even while closed!)
-        registrations += coupleRef.collection("doodles")
-            .whereArrayContains("memberUids", uid)
-            .addSnapshotListener { snap, err ->
-                if (err != null || snap == null) return@addSnapshotListener
-                val latest = snap.toObjects(SharedDoodle::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .maxByOrNull { it.updatedAt?.toDate()?.time ?: 0L }
+        // 4. Shared Lock-Screen / Home-Screen Doodles (single-document listener)
+        registrations += coupleRef.collection("doodles").document("latest")
+            .addSnapshotListener { doc, err ->
+                if (err != null || doc == null) return@addSnapshotListener
+                val latest = if (doc.exists()) {
+                    doc.toObject(SharedDoodle::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                } else null
                 if (latest == null) {
                     primedDoodles = true
                     return@addSnapshotListener
@@ -331,13 +347,15 @@ class JustUsBackgroundSyncService : Service() {
                 }
             }
 
-        // 5. Couple Games turn updates
+        // 5. Couple Games turn updates (bounded to the 3 mini-games)
         registrations += coupleRef.collection("games")
             .whereArrayContains("memberUids", uid)
+            .orderBy("updatedAt", Query.Direction.DESCENDING)
+            .limit(3)
             .addSnapshotListener { snap, err ->
                 if (err != null || snap == null) return@addSnapshotListener
                 val latest = snap.toObjects(CoupleGameSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .maxByOrNull { it.updatedAt?.toDate()?.time ?: 0L }
+                    .firstOrNull()
                 if (latest == null) {
                     primedGames = true
                     return@addSnapshotListener
