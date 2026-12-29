@@ -139,9 +139,11 @@ service cloud.firestore {
         data.authorUid in data.memberUids &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
         data.caption is string && data.caption.size() <= 1000 &&
-        data.memoryType in ['PHOTO', 'NOTE', 'VOICE', 'MILESTONE'] &&
+        data.memoryType in ['PHOTO', 'VIDEO', 'NOTE', 'VOICE', 'MILESTONE'] &&
         (!('mediaBase64' in data) || (data.mediaBase64 is string && data.mediaBase64.size() <= 650000)) &&
+        (!('thumbnailBase64' in data) || (data.thumbnailBase64 is string && data.thumbnailBase64.size() <= 260000)) &&
         (!('mediaMimeType' in data) || (data.mediaMimeType is string && data.mediaMimeType.size() <= 80)) &&
+        (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 40)) &&
         (!('durationSec' in data) || (data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 300)) &&
         data.dateMillis is int && data.dateMillis > 0 &&
         data.favorite is bool &&
@@ -149,6 +151,15 @@ service cloud.firestore {
         (!('sourceRefId' in data) || isValidId(data.sourceRefId)) &&
         isTimestampValid(data.createdAt) &&
         isTimestampValid(data.updatedAt);
+    }
+
+    function isValidMemoryChunk(data, coupleId, memoryId) {
+      return data.coupleId == coupleId &&
+        data.memoryId == memoryId &&
+        isValidMemberUids(data.memberUids) &&
+        data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 39 &&
+        data.data is string && data.data.size() >= 1 && data.data.size() <= 550000 &&
+        isTimestampValid(data.createdAt);
     }
 
     function isValidSpecialDate(data, coupleId) {
@@ -414,7 +425,7 @@ service cloud.firestore {
           isValidId(coupleId) &&
           isValidId(memoryId) &&
           incoming().keys().hasAll(['coupleId', 'authorUid', 'authorName', 'memberUids', 'title', 'caption', 'memoryType', 'dateMillis', 'favorite', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['coupleId', 'authorUid', 'authorName', 'memberUids', 'title', 'caption', 'memoryType', 'mediaBase64', 'mediaMimeType', 'durationSec', 'dateMillis', 'favorite', 'source', 'sourceRefId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['coupleId', 'authorUid', 'authorName', 'memberUids', 'title', 'caption', 'memoryType', 'mediaBase64', 'thumbnailBase64', 'mediaMimeType', 'chunkCount', 'durationSec', 'dateMillis', 'favorite', 'source', 'sourceRefId', 'createdAt', 'updatedAt']) &&
           incoming().authorUid == request.auth.uid &&
           isValidMemory(incoming(), coupleId) &&
           isCoupleMember(coupleId) &&
@@ -440,6 +451,25 @@ service cloud.firestore {
           );
 
         allow delete: if isSignedIn() && isValidId(coupleId) && isValidId(memoryId) && request.auth.uid in existing().memberUids;
+
+        match /chunks/{chunkId} {
+          allow get: if isSignedIn() && isValidId(coupleId) && isValidId(memoryId) && isValidId(chunkId) && (isCoupleMember(coupleId) || (resource != null && request.auth.uid in existing().memberUids));
+          allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+          allow create: if isSignedIn() &&
+            isValidId(coupleId) &&
+            isValidId(memoryId) &&
+            isValidId(chunkId) &&
+            incoming().keys().hasAll(['coupleId', 'memoryId', 'chunkIndex', 'memberUids', 'data', 'createdAt']) &&
+            incoming().keys().hasOnly(['coupleId', 'memoryId', 'chunkIndex', 'memberUids', 'data', 'createdAt']) &&
+            isValidMemoryChunk(incoming(), coupleId, memoryId) &&
+            isCoupleMember(coupleId) &&
+            exists(/databases/$(database)/documents/couples/$(coupleId)/memories/$(memoryId)) &&
+            incoming().memberUids.hasAll(get(/databases/$(database)/documents/couples/$(coupleId)/memories/$(memoryId)).data.memberUids) &&
+            get(/databases/$(database)/documents/couples/$(coupleId)/memories/$(memoryId)).data.memberUids.hasAll(incoming().memberUids);
+
+          allow delete: if isSignedIn() && isValidId(coupleId) && isValidId(memoryId) && isValidId(chunkId) && request.auth.uid in existing().memberUids;
+        }
       }
 
       // --- 6. Shared Countdowns & Special Dates ---

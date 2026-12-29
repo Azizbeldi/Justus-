@@ -2,8 +2,12 @@ package com.example.viewmodel
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiGamePack
+import com.example.ai.AiMemoryCaption
+import com.example.ai.JustUsAiService
 import com.example.call.CallSessionCoordinator
 import com.example.call.CallUiState
 import com.example.data.ActivityMode
@@ -65,6 +69,9 @@ class JustUsViewModel(
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _aiGamePackState = MutableStateFlow<UiState<AiGamePack?>>(UiState.Success(null))
+    val aiGamePackState: StateFlow<UiState<AiGamePack?>> = _aiGamePackState.asStateFlow()
 
     private var activeLocalPrefs: LocalPrefs = LocalPrefs()
     private var isChatVisible: Boolean = false
@@ -837,6 +844,7 @@ class JustUsViewModel(
         type: MemoryType,
         dateMillis: Long,
         mediaBase64: String? = null,
+        thumbnailBase64: String? = null,
         mediaMimeType: String? = null,
         durationSec: Long? = null,
         source: MemorySource = MemorySource.MANUAL,
@@ -856,6 +864,7 @@ class JustUsViewModel(
                 type = type,
                 dateMillis = dateMillis,
                 mediaBase64 = mediaBase64,
+                thumbnailBase64 = thumbnailBase64,
                 mediaMimeType = mediaMimeType,
                 durationSec = durationSec,
                 source = source
@@ -866,6 +875,39 @@ class JustUsViewModel(
                 _toastMessage.tryEmit(friendlyFirestoreMessage(err))
             }
             _isBusy.value = false
+        }
+    }
+
+    suspend fun loadMemoryMediaBase64(memory: MemoryItem): Result<String> {
+        val couple = currentCouple() ?: return Result.failure(IllegalStateException("No couple space connected."))
+        return repository.loadMemoryMediaBase64(couple.id, memory)
+    }
+
+    fun generateAiGamePack(vibe: String, partnerName: String) {
+        viewModelScope.launch {
+            _aiGamePackState.value = UiState.Loading
+            JustUsAiService.generateCouplePack(vibe, partnerName)
+                .onSuccess { pack ->
+                    _aiGamePackState.value = UiState.Success(pack)
+                }
+                .onFailure { err ->
+                    _aiGamePackState.value = UiState.Error(
+                        err.localizedMessage ?: "Could not generate AI game pack."
+                    )
+                }
+        }
+    }
+
+    fun writeMemoryCaptionWithAi(
+        titleHint: String,
+        vibe: String,
+        mediaTypeLabel: String,
+        photoBitmap: Bitmap?,
+        onResult: (Result<AiMemoryCaption>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = JustUsAiService.writeMemoryCaption(titleHint, vibe, mediaTypeLabel, photoBitmap)
+            onResult(result)
         }
     }
 
@@ -943,7 +985,7 @@ class JustUsViewModel(
     fun startScreenShare(projectionData: Intent) = callCoordinator.startScreenShare(projectionData)
     fun stopScreenShare() = callCoordinator.stopScreenShare()
     fun setCallMinimized(minimized: Boolean) = callCoordinator.setMinimized(minimized)
-    fun captureCallSnapshot() = callCoordinator.captureCallPhotoMoment(manual = true)
+    fun captureCallSnapshot() = callCoordinator.captureAiCallMoment(manual = true)
     fun toggleRecordingConsent() = callCoordinator.toggleRecordingConsent()
     fun sendCallReaction(emoji: String) = callCoordinator.sendLiveReaction(emoji)
 

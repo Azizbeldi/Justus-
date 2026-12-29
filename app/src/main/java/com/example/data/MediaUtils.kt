@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
@@ -28,7 +29,9 @@ data class CompressedMedia(
     val base64: String,
     val mimeType: String,
     val fileName: String,
-    val sizeBytes: Int
+    val sizeBytes: Int,
+    val thumbnailBase64: String? = null,
+    val durationSec: Long? = null
 )
 
 object MediaUtils {
@@ -44,11 +47,22 @@ object MediaUtils {
         return uri to file
     }
 
+    fun createCameraVideoUri(context: Context): Pair<Uri, File> {
+        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+        val file = File(dir, "justus_vid_${System.currentTimeMillis()}.mp4")
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        return uri to file
+    }
+
     fun compressImageToBase64(
         context: Context,
         uri: Uri,
-        maxEdgePx: Int = 720,
-        maxBase64Chars: Int = 220_000
+        maxEdgePx: Int = 1280,
+        maxBase64Chars: Int = 520_000
     ): Result<CompressedMedia> = runCatching {
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             ?: error("Could not read selected image.")
@@ -79,31 +93,142 @@ object MediaUtils {
             )
         } else decoded
 
-        var quality = 78
+        var quality = 88
         var encoded = ""
         var rawLen = 0
-        while (quality >= 25) {
+        while (quality >= 35) {
             val out = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
             val jpeg = out.toByteArray()
             rawLen = jpeg.size
             encoded = Base64.encodeToString(jpeg, Base64.NO_WRAP)
             if (encoded.length <= maxBase64Chars) break
-            quality -= 12
+            quality -= 10
         }
+        val thumbB64 = if (encoded.length > 520_000) {
+            val tScale = minOf(720f / scaled.width.coerceAtLeast(1), 720f / scaled.height.coerceAtLeast(1), 1f)
+            val thumbBmp = if (tScale < 1f) {
+                Bitmap.createScaledBitmap(
+                    scaled,
+                    (scaled.width * tScale).toInt().coerceAtLeast(1),
+                    (scaled.height * tScale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else scaled
+            val tOut = ByteArrayOutputStream()
+            thumbBmp.compress(Bitmap.CompressFormat.JPEG, 76, tOut)
+            if (thumbBmp !== scaled) thumbBmp.recycle()
+            Base64.encodeToString(tOut.toByteArray(), Base64.NO_WRAP)
+        } else null
         if (scaled !== decoded) decoded.recycle()
         if (encoded.length > maxBase64Chars) {
             error("Image is too large after compression. Please pick a smaller photo.")
         }
         val name = queryFileName(context, uri) ?: "photo_${System.currentTimeMillis()}.jpg"
-        CompressedMedia(encoded, "image/jpeg", name.take(120), rawLen)
+        CompressedMedia(encoded, "image/jpeg", name.take(120), rawLen, thumbnailBase64 = thumbB64)
+    }
+
+    fun compressHdPhotoForMemory(
+        context: Context,
+        uri: Uri,
+        maxEdgePx: Int = 1600,
+        maxBase64Chars: Int = 4_000_000
+    ): Result<CompressedMedia> = compressImageToBase64(
+        context = context,
+        uri = uri,
+        maxEdgePx = maxEdgePx,
+        maxBase64Chars = maxBase64Chars
+    )
+
+    fun readVideoWithThumbnail(
+        context: Context,
+        uri: Uri,
+        maxRawBytes: Int = 12 * 1024 * 1024
+    ): Result<CompressedMedia> = runCatching {
+        val name = (queryFileName(context, uri) ?: "snap_${System.currentTimeMillis()}.mp4").take(120)
+        val mime = (context.contentResolver.getType(uri) ?: "video/mp4").take(80)
+
+        var durationSec: Long? = null
+        var thumbB64: String? = null
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            durationSec = (durMs / 1000L).coerceIn(0L, 300L)
+            val frame = retriever.getFrameAtTime(minOf(durMs * 1000L / 2L, 1_000_000L), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.frameAtTime
+            if (frame != null) {
+                val scale = minOf(720f / frame.width.coerceAtLeast(1), 720f / frame.height.coerceAtLeast(1), 1f)
+                val thumb = if (scale < 1f) {
+                    Bitmap.createScaledBitmap(
+                        frame,
+                        (frame.width * scale).toInt().coerceAtLeast(1),
+                        (frame.height * scale).toInt().coerceAtLeast(1),
+                        true
+                    )
+                } else frame
+                val out = ByteArrayOutputStream()
+                thumb.compress(Bitmap.CompressFormat.JPEG, 76, out)
+                thumbB64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                if (thumb !== frame) thumb.recycle()
+                frame.recycle()
+            }
+        } catch (_: Exception) {
+        } finally {
+            runCatching { retriever.release() }
+        }
+
+        val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+            val buf = ByteArrayOutputStream()
+            val chunk = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = stream.read(chunk)
+                if (read == -1) break
+                total += read
+                if (total > maxRawBytes) {
+                    error("Video is larger than 12 MB. Please record or pick a shorter clip.")
+                }
+                buf.write(chunk, 0, read)
+            }
+            buf.toByteArray()
+        } ?: error("Could not read selected video.")
+
+        CompressedMedia(
+            base64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+            mimeType = mime,
+            fileName = name,
+            sizeBytes = bytes.size,
+            thumbnailBase64 = thumbB64,
+            durationSec = durationSec
+        )
+    }
+
+    fun formatSize(bytes: Int): String = when {
+        bytes >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024f * 1024f))
+        bytes >= 1024 -> "${bytes / 1024} KB"
+        else -> "$bytes B"
+    }
+
+    fun saveBase64ToCacheFile(
+        context: Context,
+        id: String,
+        extension: String,
+        base64: String
+    ): Result<File> = runCatching {
+        val dir = File(context.cacheDir, "media_cache").apply { mkdirs() }
+        val file = File(dir, "mem_${id.hashCode()}.$extension")
+        if (!file.exists() || file.length() == 0L) {
+            FileOutputStream(file).use { it.write(Base64.decode(base64, Base64.DEFAULT)) }
+        }
+        file
     }
 
     fun compressBitmapToBase64(
         bitmap: Bitmap,
         fileName: String = "call_moment_${System.currentTimeMillis()}.jpg",
-        maxEdgePx: Int = 720,
-        maxBase64Chars: Int = 220_000
+        maxEdgePx: Int = 1080,
+        maxBase64Chars: Int = 520_000
     ): Result<CompressedMedia> = runCatching {
         val scale = minOf(
             maxEdgePx.toFloat() / bitmap.width.coerceAtLeast(1),
@@ -119,17 +244,17 @@ object MediaUtils {
             )
         } else bitmap
 
-        var quality = 80
+        var quality = 86
         var encoded = ""
         var rawLen = 0
-        while (quality >= 25) {
+        while (quality >= 35) {
             val out = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
             val jpeg = out.toByteArray()
             rawLen = jpeg.size
             encoded = Base64.encodeToString(jpeg, Base64.NO_WRAP)
             if (encoded.length <= maxBase64Chars) break
-            quality -= 12
+            quality -= 10
         }
         if (scaled !== bitmap) scaled.recycle()
         if (encoded.length > maxBase64Chars) {
@@ -277,7 +402,7 @@ class VoiceNoteRecorder(private val context: Context) {
             setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             setAudioEncodingBitRate(24_000)
             setAudioSamplingRate(16_000)
-            setMaxDuration(60_000)
+            setMaxDuration(180_000)
             setOutputFile(file.absolutePath)
             prepare()
             start()
@@ -289,7 +414,7 @@ class VoiceNoteRecorder(private val context: Context) {
     fun stopAndEncode(): Result<Pair<CompressedMedia, Long>> = runCatching {
         val file = outputFile ?: error("No active recording.")
         val rec = recorder ?: error("No active recorder.")
-        val durationSec = ((System.currentTimeMillis() - startMillis) / 1000L).coerceIn(1L, 60L)
+        val durationSec = ((System.currentTimeMillis() - startMillis) / 1000L).coerceIn(1L, 180L)
         try {
             rec.stop()
         } finally {
@@ -300,10 +425,10 @@ class VoiceNoteRecorder(private val context: Context) {
         file.delete()
         outputFile = null
         val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
-        if (encoded.length > 600_000) {
-            error("Voice note exceeded size limit. Please keep notes under 60 seconds.")
+        if (encoded.length > 3_000_000) {
+            error("Voice note exceeded size limit. Please keep notes under 3 minutes.")
         }
-        CompressedMedia(encoded, "audio/mp4", "voice_${durationSec}s.m4a", bytes.size) to durationSec
+        CompressedMedia(encoded, "audio/mp4", "voice_${durationSec}s.m4a", bytes.size, durationSec = durationSec) to durationSec
     }
 
     fun cancel() {

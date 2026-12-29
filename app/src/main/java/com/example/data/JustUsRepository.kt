@@ -688,6 +688,7 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         type: MemoryType,
         dateMillis: Long,
         mediaBase64: String? = null,
+        thumbnailBase64: String? = null,
         mediaMimeType: String? = null,
         durationSec: Long? = null,
         source: MemorySource = MemorySource.MANUAL,
@@ -714,6 +715,17 @@ class JustUsRepository(private val db: FirebaseFirestore) {
             }
             val cleanRefId = sourceRefId?.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")?.take(120)?.takeIf { it.isNotEmpty() }
             val memberUids = resolveFreshMemberUids(couple)
+
+            val inlineLimit = 520_000
+            val chunkSize = 480_000
+            val needsChunking = mediaBase64 != null && mediaBase64.length > inlineLimit
+            val chunks = if (needsChunking && mediaBase64 != null) {
+                mediaBase64.chunked(chunkSize)
+            } else {
+                emptyList()
+            }
+            require(chunks.size <= 40) { "Media exceeds the 15 MB cloud limit. Please use a shorter clip." }
+
             val payload = mutableMapOf<String, Any?>(
                 "coupleId" to couple.id,
                 "authorUid" to uid,
@@ -722,8 +734,10 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                 "title" to cleanTitle,
                 "caption" to caption.trim().take(1000),
                 "memoryType" to type.name,
-                "mediaBase64" to mediaBase64,
+                "mediaBase64" to if (needsChunking) null else mediaBase64,
+                "thumbnailBase64" to thumbnailBase64?.takeIf { it.length <= 250_000 },
                 "mediaMimeType" to mediaMimeType?.take(80),
+                "chunkCount" to chunks.size.toLong(),
                 "durationSec" to durationSec?.coerceIn(0L, 300L),
                 "dateMillis" to dateMillis.coerceAtLeast(1L),
                 "favorite" to false,
@@ -733,11 +747,64 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null } as Map<String, Any>
             ref.set(payload).await()
+
+            if (chunks.isNotEmpty()) {
+                val chunksCol = ref.collection("chunks")
+                for ((index, part) in chunks.withIndex()) {
+                    chunksCol.document("chunk_$index").set(
+                        mapOf(
+                            "coupleId" to couple.id,
+                            "memoryId" to ref.id,
+                            "chunkIndex" to index.toLong(),
+                            "memberUids" to memberUids,
+                            "data" to part,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun loadMemoryMediaBase64(coupleId: String, memory: MemoryItem): Result<String> {
+        val inline = memory.mediaBase64
+        if (!inline.isNullOrBlank()) {
+            return Result.success(inline)
+        }
+        val path = "couples/$coupleId/memories/${memory.id}/chunks"
+        return try {
+            val uid = requireUserId()
+            val snap = db.collection("couples").document(coupleId)
+                .collection("memories").document(memory.id)
+                .collection("chunks")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            val ordered = snap.documents
+                .mapNotNull { doc ->
+                    val idx = doc.getLong("chunkIndex") ?: return@mapNotNull null
+                    val data = doc.getString("data") ?: return@mapNotNull null
+                    idx to data
+                }
+                .sortedBy { it.first }
+            if (ordered.isEmpty()) {
+                Result.failure(IllegalStateException("Media chunks not found."))
+            } else {
+                val joined = buildString {
+                    ordered.forEach { append(it.second) }
+                }
+                Result.success(joined)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
             Result.failure(e)
         }
     }
@@ -761,7 +828,16 @@ class JustUsRepository(private val db: FirebaseFirestore) {
     suspend fun deleteMemory(coupleId: String, memoryId: String): Result<Unit> {
         val path = "couples/$coupleId/memories/$memoryId"
         return try {
-            requireUserId()
+            val uid = requireUserId()
+            runCatching {
+                val chunksSnap = db.document(path).collection("chunks")
+                    .whereArrayContains("memberUids", uid)
+                    .get()
+                    .await()
+                for (doc in chunksSnap.documents) {
+                    doc.reference.delete().await()
+                }
+            }
             db.document(path).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {

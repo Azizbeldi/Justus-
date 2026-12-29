@@ -82,6 +82,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.configureAppCheck
 import com.example.data.ActivityDetectionHelper
 import com.example.data.ActivityMode
 import com.example.data.CallType
@@ -149,6 +150,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // MUST run before setContent, ViewModels, or any Firebase operations.
+        configureAppCheck(this, intent)
         handleDeepLinkIntent(intent)
         enableEdgeToEdge()
         setContent {
@@ -346,6 +349,7 @@ private fun JustUsAuthenticatedShell(
     val latestDoodleState by viewModel.latestDoodle.collectAsStateWithLifecycle()
     val gamesState by viewModel.games.collectAsStateWithLifecycle()
     val callState by viewModel.callState.collectAsStateWithLifecycle()
+    val aiGamePackState by viewModel.aiGamePackState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
     val profile = (profileState as? UiState.Success)?.data
@@ -651,6 +655,10 @@ private fun JustUsAuthenticatedShell(
                                     partnerDisplayName = partnerDisplayName,
                                     localPrefs = localPrefs,
                                     games = games,
+                                    aiGamePackState = aiGamePackState,
+                                    onGenerateAiPack = { vibe ->
+                                        viewModel.generateAiGamePack(vibe, partnerDisplayName)
+                                    },
                                     onTicTacToeMove = viewModel::playTicTacToeMove,
                                     onResetTicTacToe = viewModel::resetTicTacToe,
                                     onSubmitWyrPick = { opt ->
@@ -788,18 +796,25 @@ private fun JustUsAuthenticatedShell(
                                     localPrefs = localPrefs,
                                     memories = memories,
                                     dates = dates,
-                                    onAddMemory = { title, caption, type, dateMillis, b64, mime, dur, onSaved ->
+                                    onAddMemory = { title, caption, type, dateMillis, b64, thumbB64, mime, dur, onSaved ->
                                         viewModel.addMemory(
                                             title = title,
                                             caption = caption,
                                             type = type,
                                             dateMillis = dateMillis,
                                             mediaBase64 = b64,
+                                            thumbnailBase64 = thumbB64,
                                             mediaMimeType = mime,
                                             durationSec = dur,
                                             source = MemorySource.MANUAL,
                                             onSaved = onSaved
                                         )
+                                    },
+                                    onLoadMemoryMedia = { mem ->
+                                        viewModel.loadMemoryMediaBase64(mem)
+                                    },
+                                    onWriteCaptionWithAi = { hint, vibe, mediaTypeLabel, bmp, cb ->
+                                        viewModel.writeMemoryCaptionWithAi(hint, vibe, mediaTypeLabel, bmp, cb)
                                     },
                                     onToggleFavorite = viewModel::toggleMemoryFavorite,
                                     onDeleteMemory = viewModel::deleteMemory,

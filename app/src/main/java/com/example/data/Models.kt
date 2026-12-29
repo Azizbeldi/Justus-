@@ -22,7 +22,7 @@ enum class MessageType {
 }
 
 enum class MemoryType {
-    PHOTO, NOTE, VOICE, MILESTONE;
+    PHOTO, VIDEO, NOTE, VOICE, MILESTONE;
 
     companion object {
         fun fromRaw(raw: String): MemoryType =
@@ -202,7 +202,9 @@ data class MemoryItem(
     val caption: String = "",
     val memoryType: String = MemoryType.NOTE.name,
     val mediaBase64: String? = null,
+    val thumbnailBase64: String? = null,
     val mediaMimeType: String? = null,
+    val chunkCount: Long = 0L,
     val durationSec: Long? = null,
     val dateMillis: Long = 0L,
     val favorite: Boolean = false,
@@ -213,6 +215,7 @@ data class MemoryItem(
 ) {
     val parsedType: MemoryType get() = MemoryType.fromRaw(memoryType)
     val parsedSource: MemorySource get() = MemorySource.fromRaw(source)
+    val isChunkedMedia: Boolean get() = chunkCount > 0L
 }
 
 @Keep

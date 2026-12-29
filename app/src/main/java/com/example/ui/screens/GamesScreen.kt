@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Refresh
@@ -34,11 +35,13 @@ import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,12 +58,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ai.AiGamePack
 import com.example.data.CoupleFunData
 import com.example.data.CoupleGameSession
 import com.example.data.CoupleSpace
 import com.example.data.GameStatus
 import com.example.data.GameType
 import com.example.data.LocalPrefs
+import com.example.data.UiState
 import com.example.ui.components.RomanticGlowBackground
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -71,6 +76,8 @@ fun GamesScreen(
     partnerDisplayName: String,
     localPrefs: LocalPrefs,
     games: List<CoupleGameSession>,
+    aiGamePackState: UiState<AiGamePack?> = UiState.Success(null),
+    onGenerateAiPack: (vibe: String) -> Unit = {},
     onTicTacToeMove: (cellIndex: Int) -> Unit,
     onResetTicTacToe: () -> Unit,
     onSubmitWyrPick: (option: String) -> Unit,
@@ -128,6 +135,17 @@ fun GamesScreen(
                             )
                         }
                     }
+                }
+
+                // 0. AI Custom Quiz & Truth-or-Dare Generator
+                item {
+                    AiGamePackGeneratorCard(
+                        state = aiGamePackState,
+                        canSendToChat = couple != null,
+                        partnerName = partnerDisplayName,
+                        onGenerate = onGenerateAiPack,
+                        onSendPrompt = onSendTruthOrDareToChat
+                    )
                 }
 
                 if (couple == null || couple.memberUids.size < 2) {
@@ -405,6 +423,245 @@ fun GamesScreen(
                 }
 
                 item { Spacer(Modifier.height(24.dp)) }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiGamePackGeneratorCard(
+    state: UiState<AiGamePack?>,
+    canSendToChat: Boolean,
+    partnerName: String,
+    onGenerate: (String) -> Unit,
+    onSendPrompt: (type: String, prompt: String) -> Unit
+) {
+    val presets = listOf("Romantic", "Flirty", "Funny", "Cozy", "Long Distance", "Deep Talks")
+    var selectedPreset by remember { mutableStateOf("Romantic") }
+    var customTheme by remember { mutableStateOf("") }
+    var selectedQuizAnswers by remember(state) { mutableStateOf(mapOf<Int, String>()) }
+
+    val isLoading = state is UiState.Loading
+
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("ai_game_generator_card"),
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f))
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "AI Quiz & Truth-or-Dare",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Generate custom rounds tailored to your mood with $partnerName",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                presets.forEach { mood ->
+                    FilterChip(
+                        selected = selectedPreset == mood,
+                        onClick = { selectedPreset = mood },
+                        label = { Text(mood) }
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = customTheme,
+                onValueChange = { customTheme = it.take(100) },
+                label = { Text("Custom theme (optional)") },
+                placeholder = { Text("e.g., movie night, our first trip…") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("ai_game_theme_input")
+            )
+
+            Button(
+                onClick = {
+                    val promptVibe = if (customTheme.isNotBlank()) "$selectedPreset — ${customTheme.trim()}" else selectedPreset
+                    onGenerate(promptVibe)
+                },
+                enabled = !isLoading,
+                modifier = Modifier.fillMaxWidth().testTag("ai_game_generate_button")
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Generating fresh rounds…")
+                } else {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Generate Custom Pack")
+                }
+            }
+
+            when (state) {
+                is UiState.Error -> {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+                is UiState.Success -> {
+                    val pack = state.data
+                    if (pack != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Pack: ${pack.vibeLabel}",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+
+                            pack.quizzes.forEachIndexed { idx, quiz ->
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Quiz ${idx + 1}: ${quiz.question}",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            quiz.options.forEach { opt ->
+                                                val chosen = selectedQuizAnswers[idx] == opt
+                                                FilterChip(
+                                                    selected = chosen,
+                                                    onClick = {
+                                                        selectedQuizAnswers = selectedQuizAnswers + (idx to opt)
+                                                    },
+                                                    label = { Text(opt) }
+                                                )
+                                            }
+                                        }
+                                        if (canSendToChat) {
+                                            val picked = selectedQuizAnswers[idx]
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val body = if (picked != null) {
+                                                        "${quiz.question}\nMy answer: $picked 💕"
+                                                    } else {
+                                                        "${quiz.question}\nOptions: ${quiz.options.joinToString(" • ")}"
+                                                    }
+                                                    onSendPrompt("AI Quiz", body)
+                                                },
+                                                modifier = Modifier.align(Alignment.End)
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Send")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            pack.wouldYouRather.forEach { wyr ->
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Would You Rather",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text("A) ${wyr.optionA}", style = MaterialTheme.typography.bodyMedium)
+                                        Text("B) ${wyr.optionB}", style = MaterialTheme.typography.bodyMedium)
+                                        if (canSendToChat) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onSendPrompt("AI Would You Rather", "A) ${wyr.optionA}\nOR\nB) ${wyr.optionB}")
+                                                },
+                                                modifier = Modifier.align(Alignment.End)
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Ask in Chat")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            pack.truthOrDare.forEach { item ->
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(
+                                                text = item.type.uppercase(),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = if (item.type == "Truth") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+                                            )
+                                            Text(item.prompt, style = MaterialTheme.typography.bodyMedium)
+                                        }
+                                        if (canSendToChat) {
+                                            IconButton(onClick = { onSendPrompt("AI ${item.type}", item.prompt) }) {
+                                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send to chat")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> Unit
             }
         }
     }

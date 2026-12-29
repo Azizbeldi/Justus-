@@ -587,3 +587,66 @@ test("Couple members can read non-existent subcollection docs before create whil
     eveDb.collection("couples").doc(COUPLE_ID).collection("memories").doc("call_auto_1").get()
   );
 });
+
+test("VIDEO memories and chunked media subcollection enforce couple membership", async () => {
+  await seedPairedCouple();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const memRef = aliceDb.collection("couples").doc(COUPLE_ID).collection("memories").doc("vid_mem_1");
+  await assertSucceeds(
+    memRef.set({
+      coupleId: COUPLE_ID,
+      authorUid: ALICE_UID,
+      authorName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      title: "Beach sunset clip",
+      caption: "Best evening ever",
+      memoryType: "VIDEO",
+      thumbnailBase64: "iVBORw0KGgo=",
+      mediaMimeType: "video/mp4",
+      chunkCount: 2,
+      durationSec: 42,
+      dateMillis: Date.now() - 1000,
+      favorite: false,
+      source: "MANUAL",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    memRef.collection("chunks").doc("chunk_0").set({
+      coupleId: COUPLE_ID,
+      memoryId: "vid_mem_1",
+      chunkIndex: 0,
+      memberUids: [ALICE_UID, BOB_UID],
+      data: "AAAAIGZ0eXBpc29t",
+      createdAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("memories").doc("vid_mem_1")
+      .collection("chunks").where("memberUids", "array-contains", BOB_UID).get()
+  );
+
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("memories").doc("vid_mem_1")
+      .collection("chunks").doc("chunk_0").get()
+  );
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("memories").doc("vid_mem_1")
+      .collection("chunks").doc("chunk_1").set({
+        coupleId: COUPLE_ID,
+        memoryId: "vid_mem_1",
+        chunkIndex: 1,
+        memberUids: [ALICE_UID, BOB_UID, EVE_UID],
+        data: "hacked",
+        createdAt: now,
+      })
+  );
+});
+

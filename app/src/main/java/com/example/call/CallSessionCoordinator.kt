@@ -2,6 +2,8 @@ package com.example.call
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import com.example.ai.JustUsAiService
 import com.example.data.CallSession
 import com.example.data.CallStatus
 import com.example.data.CallType
@@ -58,6 +60,8 @@ data class CallUiState(
     val callElapsedSeconds: Long = 0L,
     val autoSnapshotSaved: Boolean = false,
     val manualSnapshotsCount: Int = 0,
+    val aiMomentsSavedCount: Int = 0,
+    val aiAnalyzingMoment: Boolean = false,
     val isFrontCamera: Boolean = true,
     val floatingReaction: FloatingReactionEvent? = null
 )
@@ -106,6 +110,7 @@ class CallSessionCoordinator(
     private var summarySavedCallIds = mutableSetOf<String>()
     private var autoSnapSavedCallIds = mutableSetOf<String>()
     private var dismissedCallIds = mutableSetOf<String>()
+    private var aiAutoMomentCountByCall = mutableMapOf<String, Int>()
 
     init {
         JustUsCallService.onHangUpRequested = {
@@ -552,6 +557,97 @@ class CallSessionCoordinator(
         }
     }
 
+    fun captureAiCallMoment(manual: Boolean = true) {
+        val call = _state.value.activeCall ?: return
+        val couple = currentCouple ?: return
+        if (_state.value.aiAnalyzingMoment) return
+        scope.launch {
+            val rawBitmap = webRtcManager.captureMomentSnapshot(preferRemote = true)
+            if (rawBitmap == null) {
+                if (manual) onToast("No active video frame available yet.")
+                return@launch
+            }
+            _state.update { it.copy(aiAnalyzingMoment = true) }
+            try {
+                // Downscale copy for fast multimodal AI vision check
+                val aiBitmap = withContext(Dispatchers.Default) {
+                    val scale = minOf(640f / rawBitmap.width.coerceAtLeast(1), 640f / rawBitmap.height.coerceAtLeast(1), 1f)
+                    if (scale < 1f) {
+                        Bitmap.createScaledBitmap(
+                            rawBitmap,
+                            (rawBitmap.width * scale).toInt().coerceAtLeast(1),
+                            (rawBitmap.height * scale).toInt().coerceAtLeast(1),
+                            true
+                        )
+                    } else rawBitmap
+                }
+                val analysisResult = JustUsAiService.analyzeCallMoment(
+                    bitmap = aiBitmap,
+                    partnerName = partnerDisplayName(),
+                    forceCapture = manual
+                )
+                if (aiBitmap !== rawBitmap) aiBitmap.recycle()
+
+                val analysis = analysisResult.getOrElse { err ->
+                    if (manual) onToast(err.localizedMessage ?: "AI moment analysis failed.")
+                    return@launch
+                }
+
+                if (!analysis.isSpecial && !manual) {
+                    return@launch
+                }
+
+                val compressed = withContext(Dispatchers.IO) {
+                    MediaUtils.compressBitmapToBase64(rawBitmap, maxEdgePx = 1080, maxBase64Chars = 520_000)
+                }
+                compressed.onSuccess { media ->
+                    val prefix = if (analysis.category == "FUNNY") "😂" else "💕"
+                    val fullTitle = "$prefix ${analysis.title}".take(100)
+                    val categoryLabel = if (analysis.category == "FUNNY") "Funny AI moment" else "Romantic AI moment"
+                    val caption = "${analysis.caption}\n($categoryLabel • ${MediaUtils.formatDuration(_state.value.callElapsedSeconds)} in)".take(1000)
+                    val source = if (manual) MemorySource.CALL_MANUAL else MemorySource.CALL_AUTO
+                    val countBefore = aiAutoMomentCountByCall[call.id] ?: 0
+                    val customId = if (manual) null else "call_ai_${call.id}_${countBefore + 1}"
+                    repository.addMemory(
+                        couple = couple,
+                        authorName = currentMyName,
+                        title = fullTitle,
+                        caption = caption,
+                        type = MemoryType.PHOTO,
+                        dateMillis = System.currentTimeMillis(),
+                        mediaBase64 = media.base64,
+                        mediaMimeType = media.mimeType,
+                        source = source,
+                        sourceRefId = call.id,
+                        customMemoryId = customId
+                    ).onSuccess {
+                        if (!manual) {
+                            aiAutoMomentCountByCall[call.id] = countBefore + 1
+                        }
+                        _state.update {
+                            it.copy(
+                                autoSnapshotSaved = if (!manual) true else it.autoSnapshotSaved,
+                                manualSnapshotsCount = if (manual) it.manualSnapshotsCount + 1 else it.manualSnapshotsCount,
+                                aiMomentsSavedCount = it.aiMomentsSavedCount + 1
+                            )
+                        }
+                        onToast(
+                            if (manual) "AI saved: $fullTitle"
+                            else "✨ AI caught a ${analysis.category.lowercase()} moment!"
+                        )
+                    }.onFailure { err ->
+                        if (manual) onToast(friendlyFirestoreMessage(err))
+                    }
+                }.onFailure {
+                    if (manual) onToast("Could not compress snapshot.")
+                }
+            } finally {
+                rawBitmap.recycle()
+                _state.update { it.copy(aiAnalyzingMoment = false) }
+            }
+        }
+    }
+
     fun toggleRecordingConsent() {
         val call = _state.value.activeCall ?: return
         val couple = currentCouple ?: return
@@ -848,17 +944,21 @@ class CallSessionCoordinator(
     private fun scheduleAutoSnapshotIfEnabled() {
         val call = _state.value.activeCall ?: return
         if (!currentPrefs.autoSaveCallMoments) return
-        if (call.id in autoSnapSavedCallIds) return
-        autoSnapshotJob?.cancel()
+        if (autoSnapshotJob?.isActive == true) return
         autoSnapshotJob = scope.launch {
-            delay(5500L)
-            val current = _state.value
-            if (current.activeCall?.id == call.id &&
-                current.isConnected &&
-                current.hasRemoteVideo &&
-                autoSnapSavedCallIds.add(call.id)
-            ) {
-                captureCallPhotoMoment(manual = false)
+            delay(8_000L)
+            while (activeCallId == call.id && currentPrefs.autoSaveCallMoments) {
+                val current = _state.value
+                val savedSoFar = aiAutoMomentCountByCall[call.id] ?: 0
+                if (savedSoFar >= 6) break
+                if (current.activeCall?.id == call.id &&
+                    current.isConnected &&
+                    current.hasRemoteVideo &&
+                    !current.aiAnalyzingMoment
+                ) {
+                    captureAiCallMoment(manual = false)
+                }
+                delay(28_000L)
             }
         }
     }

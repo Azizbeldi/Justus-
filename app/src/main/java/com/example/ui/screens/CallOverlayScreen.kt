@@ -994,7 +994,7 @@ private fun ActiveCallFullScreen(
                 }
             }
 
-            if (callState.autoSnapshotSaved || callState.manualSnapshotsCount > 0) {
+            if (callState.aiAnalyzingMoment || callState.autoSnapshotSaved || callState.manualSnapshotsCount > 0 || callState.aiMomentsSavedCount > 0) {
                 Surface(
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                     shape = RoundedCornerShape(50.dp),
@@ -1006,9 +1006,16 @@ private fun ActiveCallFullScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color(0xFFFFD580), modifier = Modifier.size(14.dp))
-                        val total = (if (callState.autoSnapshotSaved) 1 else 0) + callState.manualSnapshotsCount
+                        val total = maxOf(
+                            callState.aiMomentsSavedCount,
+                            (if (callState.autoSnapshotSaved) 1 else 0) + callState.manualSnapshotsCount
+                        )
+                        val label = when {
+                            callState.aiAnalyzingMoment -> "AI checking moment…"
+                            else -> "$total AI ${if (total == 1) "moment" else "moments"} saved"
+                        }
                         Text(
-                            text = "$total call ${if (total == 1) "moment" else "moments"} saved",
+                            text = label,
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White
                         )
@@ -1078,10 +1085,10 @@ private fun ActiveCallFullScreen(
                         testTag = "call_screen_share_button"
                     )
                     CallToolPill(
-                        icon = Icons.Rounded.CameraAlt,
-                        label = "Snap moment",
-                        highlighted = false,
-                        enabled = callState.hasRemoteVideo || callState.isCameraEnabled || callState.isScreenSharing,
+                        icon = Icons.Rounded.AutoAwesome,
+                        label = if (callState.aiAnalyzingMoment) "Capturing…" else "AI Moment",
+                        highlighted = callState.aiAnalyzingMoment,
+                        enabled = !callState.aiAnalyzingMoment && (callState.hasRemoteVideo || callState.isCameraEnabled || callState.isScreenSharing),
                         onClick = onCaptureSnapshot,
                         testTag = "call_snapshot_button"
                     )
