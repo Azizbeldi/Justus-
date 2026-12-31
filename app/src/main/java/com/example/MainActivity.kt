@@ -90,9 +90,11 @@ import com.example.data.CoupleFunData
 import com.example.data.GameType
 import com.example.data.JustUsRepository
 import com.example.data.LocalPrefs
+import com.example.data.MediaLaunchHelper
 import com.example.data.MemorySource
 import com.example.data.MemoryType
 import com.example.data.MessageType
+import com.example.ui.screens.WatchPartyScreen
 import com.example.data.NotifSoundStyle
 import com.example.data.RingtoneStyle
 import com.example.data.ThemePreferences
@@ -348,6 +350,8 @@ private fun JustUsAuthenticatedShell(
     val promptAnswersState by viewModel.promptAnswers.collectAsStateWithLifecycle()
     val latestDoodleState by viewModel.latestDoodle.collectAsStateWithLifecycle()
     val gamesState by viewModel.games.collectAsStateWithLifecycle()
+    val watchPartyState by viewModel.watchParty.collectAsStateWithLifecycle()
+    val watchPartyChatState by viewModel.watchPartyChat.collectAsStateWithLifecycle()
     val callState by viewModel.callState.collectAsStateWithLifecycle()
     val aiGamePackState by viewModel.aiGamePackState.collectAsStateWithLifecycle()
     val hasMoreMessages by viewModel.hasMoreMessages.collectAsStateWithLifecycle()
@@ -366,6 +370,8 @@ private fun JustUsAuthenticatedShell(
     val promptAnswers = (promptAnswersState as? UiState.Success)?.data.orEmpty()
     val latestDoodle = (latestDoodleState as? UiState.Success)?.data
     val games = (gamesState as? UiState.Success)?.data.orEmpty()
+    val activeWatchParty = (watchPartyState as? UiState.Success)?.data
+    val watchPartyChat = (watchPartyChatState as? UiState.Success)?.data.orEmpty()
 
     val me = members.firstOrNull { it.userId == currentUserId }
     val partner = members.firstOrNull { it.userId != currentUserId }
@@ -504,7 +510,14 @@ private fun JustUsAuthenticatedShell(
                 context, localPrefs.excludedPackages, localPrefs.shareAppName
             )
             if (track != null) {
-                viewModel.updateNowPlaying(track.title, track.artist, track.appName)
+                viewModel.updateNowPlaying(
+                    title = track.title,
+                    artist = track.artist,
+                    appName = track.appName,
+                    packageName = track.packageName,
+                    positionMs = track.positionMs,
+                    durationMs = track.durationMs
+                )
             } else {
                 viewModel.updateNowPlaying("", "", "")
             }
@@ -697,6 +710,30 @@ private fun JustUsAuthenticatedShell(
                                     onBack = { activeSubScreen = null }
                                 )
 
+                                JustUsNotificationManager.SCREEN_WATCH_PARTY -> WatchPartyScreen(
+                                    currentUserId = currentUserId,
+                                    partner = partner,
+                                    partnerName = partnerDisplayName,
+                                    session = activeWatchParty,
+                                    chatMessages = watchPartyChat,
+                                    onBack = { activeSubScreen = null },
+                                    onStartFromLink = viewModel::startWatchPartyFromLink,
+                                    onStartExternalPreset = { appName, pkg, title, url ->
+                                        viewModel.startWatchPartyExternal(appName, pkg, title, mediaUrl = url)
+                                    },
+                                    onStartListenTogetherFromPartner = viewModel::startListenTogetherFromPartner,
+                                    onSetPlaybackState = viewModel::setWatchPartyPlaybackState,
+                                    onTogglePlayback = viewModel::toggleWatchPartyPlayback,
+                                    onSeek = viewModel::seekWatchParty,
+                                    onReportDuration = viewModel::reportWatchPartyDuration,
+                                    onTriggerCountdown = viewModel::triggerWatchPartyCountdown,
+                                    onSendReaction = viewModel::sendWatchPartyReaction,
+                                    onSendChat = viewModel::sendWatchPartyChat,
+                                    onInvitePartner = viewModel::invitePartnerToWatchParty,
+                                    onEndParty = viewModel::endWatchParty,
+                                    onStartVideoCall = { launchCall(CallType.VIDEO) }
+                                )
+
                                 else -> when (selectedTab) {
                                     "Home" -> HomeScreen(
                                         currentUserId = currentUserId,
@@ -735,7 +772,20 @@ private fun JustUsAuthenticatedShell(
                                         },
                                         onNavigateToTab = { selectedTab = it },
                                         onOpenDoodle = { activeSubScreen = JustUsNotificationManager.SCREEN_DOODLE },
-                                        onOpenGames = { activeSubScreen = JustUsNotificationManager.SCREEN_GAMES }
+                                        onOpenGames = { activeSubScreen = JustUsNotificationManager.SCREEN_GAMES },
+                                        activeWatchParty = activeWatchParty,
+                                        onOpenWatchParty = { activeSubScreen = JustUsNotificationManager.SCREEN_WATCH_PARTY },
+                                        onListenToPartner = {
+                                            val p = partner ?: return@HomeScreen
+                                            val res = MediaLaunchHelper.listenAlongToPartner(
+                                                context = context,
+                                                title = p.nowPlayingTitle.orEmpty(),
+                                                artist = p.nowPlayingArtist.orEmpty(),
+                                                appName = p.nowPlayingApp.orEmpty(),
+                                                packageName = p.nowPlayingPackage
+                                            )
+                                            viewModel.showToast(res.getOrElse { it.message ?: "Could not open music app" })
+                                        }
                                     )
 
                                 "Chat" -> ChatScreen(
@@ -767,7 +817,18 @@ private fun JustUsAuthenticatedShell(
                                     onStartCall = ::launchCall,
                                     onSetTyping = viewModel::setTyping,
                                     onShowToast = viewModel::showToast,
-                                    onOpenUsTab = { selectedTab = "Us" }
+                                    onOpenUsTab = { selectedTab = "Us" },
+                                    onListenToPartner = {
+                                        val p = partner ?: return@ChatScreen
+                                        val res = MediaLaunchHelper.listenAlongToPartner(
+                                            context = context,
+                                            title = p.nowPlayingTitle.orEmpty(),
+                                            artist = p.nowPlayingArtist.orEmpty(),
+                                            appName = p.nowPlayingApp.orEmpty(),
+                                            packageName = p.nowPlayingPackage
+                                        )
+                                        viewModel.showToast(res.getOrElse { it.message ?: "Could not open music app" })
+                                    }
                                 )
 
                                 "Together" -> TogetherScreen(
@@ -780,7 +841,9 @@ private fun JustUsAuthenticatedShell(
                                     onUpdateLocation = viewModel::updateLiveLocation,
                                     onClearLocation = viewModel::clearLiveLocation,
                                     onUpdateActivity = viewModel::updateActivityStatus,
-                                    onUpdateNowPlaying = viewModel::updateNowPlaying,
+                                    onUpdateNowPlaying = { title, artist, appName, force ->
+                                        viewModel.updateNowPlaying(title, artist, appName, force = force)
+                                    },
                                     onSetAutoActivityPref = { enabled ->
                                         scope.launch { themePrefs.setAutoActivityEnabled(enabled) }
                                     },
@@ -795,7 +858,10 @@ private fun JustUsAuthenticatedShell(
                                     },
                                     onSendTouch = viewModel::sendLoveTouch,
                                     onShowToast = viewModel::showToast,
-                                    onOpenUsTab = { selectedTab = "Us" }
+                                    onOpenUsTab = { selectedTab = "Us" },
+                                    activeWatchParty = activeWatchParty,
+                                    onOpenWatchParty = { activeSubScreen = JustUsNotificationManager.SCREEN_WATCH_PARTY },
+                                    onStartListenTogetherFromPartner = viewModel::startListenTogetherFromPartner
                                 )
 
                                 "Memories" -> MemoriesScreen(

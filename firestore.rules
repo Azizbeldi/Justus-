@@ -108,6 +108,9 @@ service cloud.firestore {
         (!('nowPlayingTitle' in data) || (data.nowPlayingTitle is string && data.nowPlayingTitle.size() <= 100)) &&
         (!('nowPlayingArtist' in data) || (data.nowPlayingArtist is string && data.nowPlayingArtist.size() <= 100)) &&
         (!('nowPlayingApp' in data) || (data.nowPlayingApp is string && data.nowPlayingApp.size() <= 60)) &&
+        (!('nowPlayingPackage' in data) || (data.nowPlayingPackage is string && data.nowPlayingPackage.size() <= 120)) &&
+        (!('nowPlayingPositionMs' in data) || (data.nowPlayingPositionMs is int && data.nowPlayingPositionMs >= 0 && data.nowPlayingPositionMs <= 86400000)) &&
+        (!('nowPlayingDurationMs' in data) || (data.nowPlayingDurationMs is int && data.nowPlayingDurationMs >= 0 && data.nowPlayingDurationMs <= 86400000)) &&
         (!('nowPlayingUpdatedAt' in data) || isTimestampValid(data.nowPlayingUpdatedAt)) &&
         isTimestampValid(data.updatedAt);
     }
@@ -272,6 +275,43 @@ service cloud.firestore {
         isTimestampValid(data.updatedAt);
     }
 
+    function isValidWatchParty(data, coupleId) {
+      return data.coupleId == coupleId &&
+        data.hostUid is string && isValidId(data.hostUid) &&
+        data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 60 &&
+        isValidMemberUids(data.memberUids) &&
+        data.hostUid in data.memberUids &&
+        data.sourceType in ['YOUTUBE', 'AUDIO_URL', 'VIDEO_URL', 'EXTERNAL_APP'] &&
+        (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 1000)) &&
+        (!('mediaId' in data) || (data.mediaId is string && data.mediaId.size() <= 64)) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        (!('artist' in data) || (data.artist is string && data.artist.size() <= 120)) &&
+        (!('appName' in data) || (data.appName is string && data.appName.size() <= 60)) &&
+        (!('packageName' in data) || (data.packageName is string && data.packageName.size() <= 120)) &&
+        data.playbackState in ['PLAYING', 'PAUSED', 'ENDED'] &&
+        data.positionMs is int && data.positionMs >= 0 && data.positionMs <= 86400000 &&
+        data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 86400000 &&
+        data.lastActionByUid is string && isValidId(data.lastActionByUid) &&
+        data.lastActionByUid in data.memberUids &&
+        data.lastActionSeq is int && data.lastActionSeq >= 0 && data.lastActionSeq <= 1000000 &&
+        (!('countdownAtMs' in data) || (data.countdownAtMs is int && data.countdownAtMs >= 0)) &&
+        (!('reactionEmoji' in data) || (data.reactionEmoji is string && data.reactionEmoji.size() <= 16)) &&
+        (!('reactionSenderUid' in data) || (isValidId(data.reactionSenderUid) && data.reactionSenderUid in data.memberUids)) &&
+        data.reactionSeq is int && data.reactionSeq >= 0 && data.reactionSeq <= 1000000 &&
+        isTimestampValid(data.createdAt) &&
+        isTimestampValid(data.updatedAt);
+    }
+
+    function isValidWatchPartyChat(data, coupleId) {
+      return data.coupleId == coupleId &&
+        data.senderUid is string && isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
+        isValidMemberUids(data.memberUids) &&
+        data.senderUid in data.memberUids &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 400 &&
+        isTimestampValid(data.createdAt);
+    }
+
     // Helper verifying partner is expanding memberUids cleanly inside a couple space
     function isValidMemberSync(existingData, incomingData, coupleId) {
       let coupleAfter = getAfter(/databases/$(database)/documents/couples/$(coupleId)).data;
@@ -357,7 +397,7 @@ service cloud.firestore {
           isValidId(memberUid) &&
           request.auth.uid == memberUid &&
           incoming().keys().hasAll(['userId', 'coupleId', 'memberUids', 'displayName', 'typing', 'locationSharingEnabled', 'activitySharingEnabled', 'activityMode', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'coupleId', 'memberUids', 'displayName', 'avatarBase64', 'typing', 'moodEmoji', 'moodLabel', 'moodUpdatedAt', 'locationSharingEnabled', 'latitude', 'longitude', 'locationUpdatedAt', 'activitySharingEnabled', 'activityLabel', 'activityAppName', 'activityMode', 'activityUpdatedAt', 'nowPlayingTitle', 'nowPlayingArtist', 'nowPlayingApp', 'nowPlayingUpdatedAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'coupleId', 'memberUids', 'displayName', 'avatarBase64', 'typing', 'moodEmoji', 'moodLabel', 'moodUpdatedAt', 'locationSharingEnabled', 'latitude', 'longitude', 'locationUpdatedAt', 'activitySharingEnabled', 'activityLabel', 'activityAppName', 'activityMode', 'activityUpdatedAt', 'nowPlayingTitle', 'nowPlayingArtist', 'nowPlayingApp', 'nowPlayingPackage', 'nowPlayingPositionMs', 'nowPlayingDurationMs', 'nowPlayingUpdatedAt', 'updatedAt']) &&
           isValidMemberDoc(incoming(), coupleId, memberUid) &&
           request.auth.uid in getAfter(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids &&
           incoming().memberUids.hasAll(getAfter(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids) &&
@@ -371,7 +411,7 @@ service cloud.firestore {
           incoming().coupleId == existing().coupleId && (
             // Action 1: Member edits their own profile, mood, typing, location, activity, or music
             (request.auth.uid == memberUid &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarBase64', 'typing', 'moodEmoji', 'moodLabel', 'moodUpdatedAt', 'locationSharingEnabled', 'latitude', 'longitude', 'locationUpdatedAt', 'activitySharingEnabled', 'activityLabel', 'activityAppName', 'activityMode', 'activityUpdatedAt', 'nowPlayingTitle', 'nowPlayingArtist', 'nowPlayingApp', 'nowPlayingUpdatedAt', 'memberUids', 'updatedAt']) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarBase64', 'typing', 'moodEmoji', 'moodLabel', 'moodUpdatedAt', 'locationSharingEnabled', 'latitude', 'longitude', 'locationUpdatedAt', 'activitySharingEnabled', 'activityLabel', 'activityAppName', 'activityMode', 'activityUpdatedAt', 'nowPlayingTitle', 'nowPlayingArtist', 'nowPlayingApp', 'nowPlayingPackage', 'nowPlayingPositionMs', 'nowPlayingDurationMs', 'nowPlayingUpdatedAt', 'memberUids', 'updatedAt']) &&
               (incoming().memberUids == existing().memberUids || isValidMemberSync(existing(), incoming(), coupleId))) ||
             // Action 2: Partner syncs memberUids atomically while joining the couple space
             (request.auth.uid != memberUid &&
@@ -709,6 +749,65 @@ service cloud.firestore {
           );
 
         allow delete: if isSignedIn() && isValidId(coupleId) && isValidId(gameId) && request.auth.uid in existing().memberUids;
+      }
+
+      // --- 12. Real-Time Watch & Listen Together Party Room ---
+      match /watchParty/{roomId} {
+        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(roomId) && (isCoupleMember(coupleId) || (resource != null && request.auth.uid in existing().memberUids));
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(coupleId) &&
+          isValidId(roomId) &&
+          incoming().keys().hasAll(['coupleId', 'hostUid', 'hostName', 'memberUids', 'sourceType', 'title', 'playbackState', 'positionMs', 'durationMs', 'lastActionByUid', 'lastActionSeq', 'reactionSeq', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['coupleId', 'hostUid', 'hostName', 'memberUids', 'sourceType', 'mediaUrl', 'mediaId', 'title', 'artist', 'appName', 'packageName', 'playbackState', 'positionMs', 'durationMs', 'lastActionByUid', 'lastActionSeq', 'countdownAtMs', 'reactionEmoji', 'reactionSenderUid', 'reactionSeq', 'createdAt', 'updatedAt']) &&
+          incoming().hostUid == request.auth.uid &&
+          incoming().lastActionByUid == request.auth.uid &&
+          isValidWatchParty(incoming(), coupleId) &&
+          isCoupleMember(coupleId) &&
+          incoming().memberUids.hasAll(get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids) &&
+          get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids.hasAll(incoming().memberUids);
+
+        allow update: if isSignedIn() &&
+          isValidId(coupleId) &&
+          isValidId(roomId) &&
+          isValidWatchParty(incoming(), coupleId) &&
+          incoming().coupleId == existing().coupleId &&
+          incoming().createdAt == existing().createdAt && (
+            (request.auth.uid in existing().memberUids &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['hostUid', 'hostName', 'sourceType', 'mediaUrl', 'mediaId', 'title', 'artist', 'appName', 'packageName', 'playbackState', 'positionMs', 'durationMs', 'lastActionByUid', 'lastActionSeq', 'countdownAtMs', 'reactionEmoji', 'reactionSenderUid', 'reactionSeq', 'memberUids', 'updatedAt']) &&
+              (!('lastActionByUid' in incoming().diff(existing()).affectedKeys()) || incoming().lastActionByUid == request.auth.uid) &&
+              (!('reactionSenderUid' in incoming().diff(existing()).affectedKeys()) || !('reactionSenderUid' in incoming()) || incoming().reactionSenderUid == request.auth.uid)) ||
+            (isValidMemberSync(existing(), incoming(), coupleId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
+          );
+
+        allow delete: if isSignedIn() && isValidId(coupleId) && isValidId(roomId) && request.auth.uid in existing().memberUids;
+      }
+
+      // --- 13. Watch & Listen Party Live Chat ---
+      match /watchPartyChat/{chatId} {
+        allow get: if isSignedIn() && isValidId(coupleId) && isValidId(chatId) && (isCoupleMember(coupleId) || (resource != null && request.auth.uid in existing().memberUids));
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(coupleId) &&
+          isValidId(chatId) &&
+          incoming().keys().hasAll(['coupleId', 'senderUid', 'senderName', 'memberUids', 'body', 'createdAt']) &&
+          incoming().keys().hasOnly(['coupleId', 'senderUid', 'senderName', 'memberUids', 'body', 'createdAt']) &&
+          incoming().senderUid == request.auth.uid &&
+          isValidWatchPartyChat(incoming(), coupleId) &&
+          isCoupleMember(coupleId) &&
+          incoming().memberUids.hasAll(get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids) &&
+          get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids.hasAll(incoming().memberUids);
+
+        allow update: if isSignedIn() &&
+          isValidId(coupleId) &&
+          isValidId(chatId) &&
+          isValidMemberSync(existing(), incoming(), coupleId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
+
+        allow delete: if isSignedIn() && isValidId(coupleId) && isValidId(chatId) && request.auth.uid in existing().memberUids;
       }
     }
 

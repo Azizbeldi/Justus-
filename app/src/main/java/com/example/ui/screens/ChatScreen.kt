@@ -172,6 +172,7 @@ fun ChatScreen(
     onSetTyping: (Boolean) -> Unit,
     onShowToast: (String) -> Unit,
     onOpenUsTab: () -> Unit,
+    onListenToPartner: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -495,18 +496,27 @@ fun ChatScreen(
                     partner?.isActivityFresh() == true -> partner.activityLabel.orEmpty()
                     else -> ""
                 }
+                val isPartnerMusicLive = partner?.isMusicFresh() == true
                 AnimatedVisibility(visible = couple != null && partnerLiveBanner.isNotBlank()) {
                     Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
-                        modifier = Modifier.fillMaxWidth()
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isPartnerMusicLive) {
+                                    Modifier
+                                        .clickable { onListenToPartner() }
+                                        .testTag("chat_listen_along_banner")
+                                } else Modifier
+                            )
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = if (partner?.isMusicFresh() == true) Icons.Rounded.MusicNote else Icons.Rounded.Favorite,
+                                imageVector = if (isPartnerMusicLive) Icons.Rounded.MusicNote else Icons.Rounded.Favorite,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(14.dp)
@@ -519,6 +529,19 @@ fun ChatScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (isPartnerMusicLive) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.primary
+                                ) {
+                                    Text(
+                                        text = "▶ Listen",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

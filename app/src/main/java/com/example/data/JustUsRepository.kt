@@ -368,7 +368,7 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                 refsToDelete += callDoc.reference
             }
 
-            val flatCols = listOf("messages", "dates", "touches", "prompts", "doodles", "games")
+            val flatCols = listOf("messages", "dates", "touches", "prompts", "doodles", "games", "watchParty", "watchPartyChat")
             for (col in flatCols) {
                 val snap = runCatching {
                     coupleRef.collection(col).whereArrayContains("memberUids", uid).get().await()
@@ -1494,7 +1494,10 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         coupleId: String,
         title: String,
         artist: String,
-        appName: String
+        appName: String,
+        packageName: String = "",
+        positionMs: Long = 0L,
+        durationMs: Long = 0L
     ): Result<Unit> {
         var path = "couples/$coupleId/members"
         return try {
@@ -1507,6 +1510,9 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                     "nowPlayingTitle" to FieldValue.delete(),
                     "nowPlayingArtist" to FieldValue.delete(),
                     "nowPlayingApp" to FieldValue.delete(),
+                    "nowPlayingPackage" to FieldValue.delete(),
+                    "nowPlayingPositionMs" to FieldValue.delete(),
+                    "nowPlayingDurationMs" to FieldValue.delete(),
                     "nowPlayingUpdatedAt" to FieldValue.delete(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -1522,6 +1528,13 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                 val cleanApp = appName.trim().take(60)
                 if (cleanApp.isNotEmpty()) map["nowPlayingApp"] = cleanApp
                 else map["nowPlayingApp"] = FieldValue.delete()
+                val cleanPkg = packageName.trim().take(120)
+                if (cleanPkg.isNotEmpty()) map["nowPlayingPackage"] = cleanPkg
+                else map["nowPlayingPackage"] = FieldValue.delete()
+                val safePos = positionMs.coerceIn(0L, 86_400_000L)
+                val safeDur = durationMs.coerceIn(0L, 86_400_000L)
+                map["nowPlayingPositionMs"] = safePos
+                map["nowPlayingDurationMs"] = safeDur
                 map
             }
             ref.update(updates).await()
@@ -1662,6 +1675,245 @@ class JustUsRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    // --- Real-Time Watch & Listen Together Party ---
+
+    fun observeWatchParty(coupleId: String, userId: String): Flow<WatchPartySession?> = flow {
+        val path = "couples/$coupleId/watchParty/room"
+        emitAll(
+            db.document(path)
+                .snapshots()
+                .map { doc ->
+                    if (!doc.exists()) null
+                    else doc.toObject(WatchPartySession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.GET, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun startOrReplaceWatchParty(
+        couple: CoupleSpace,
+        hostName: String,
+        sourceType: WatchPartySourceType,
+        title: String,
+        artist: String? = null,
+        appName: String? = null,
+        packageName: String? = null,
+        mediaUrl: String? = null,
+        mediaId: String? = null,
+        startPlaying: Boolean = false,
+        positionMs: Long = 0L,
+        durationMs: Long = 0L
+    ): Result<Unit> {
+        var path = "couples/${couple.id}/watchParty/room"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("couples").document(couple.id)
+                .collection("watchParty").document("room")
+            path = ref.path
+            val memberUids = resolveFreshMemberUids(couple)
+            val cleanHostName = hostName.trim().take(60).ifBlank { "My Love" }
+            val cleanTitle = title.trim().take(160).ifBlank { "Watch Party" }
+            val cleanArtist = artist?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
+            val cleanApp = appName?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
+            val cleanPkg = packageName?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
+            val cleanUrl = mediaUrl?.trim()?.take(1000)?.takeIf { it.isNotEmpty() }
+            val cleanId = mediaId?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
+            val safePos = positionMs.coerceIn(0L, 86_400_000L)
+            val safeDur = durationMs.coerceIn(0L, 86_400_000L)
+            val playback = if (startPlaying) WatchPartyPlaybackState.PLAYING.name else WatchPartyPlaybackState.PAUSED.name
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                val updates = mutableMapOf<String, Any>(
+                    "hostUid" to uid,
+                    "hostName" to cleanHostName,
+                    "memberUids" to memberUids,
+                    "sourceType" to sourceType.name,
+                    "title" to cleanTitle,
+                    "artist" to (cleanArtist ?: FieldValue.delete()),
+                    "appName" to (cleanApp ?: FieldValue.delete()),
+                    "packageName" to (cleanPkg ?: FieldValue.delete()),
+                    "mediaUrl" to (cleanUrl ?: FieldValue.delete()),
+                    "mediaId" to (cleanId ?: FieldValue.delete()),
+                    "playbackState" to playback,
+                    "positionMs" to safePos,
+                    "durationMs" to safeDur,
+                    "lastActionByUid" to uid,
+                    "lastActionSeq" to FieldValue.increment(1L),
+                    "countdownAtMs" to FieldValue.delete(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                ref.update(updates).await()
+            } else {
+                val payload = mutableMapOf<String, Any>(
+                    "coupleId" to couple.id,
+                    "hostUid" to uid,
+                    "hostName" to cleanHostName,
+                    "memberUids" to memberUids,
+                    "sourceType" to sourceType.name,
+                    "title" to cleanTitle,
+                    "playbackState" to playback,
+                    "positionMs" to safePos,
+                    "durationMs" to safeDur,
+                    "lastActionByUid" to uid,
+                    "lastActionSeq" to 1L,
+                    "reactionSeq" to 0L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (cleanArtist != null) payload["artist"] = cleanArtist
+                if (cleanApp != null) payload["appName"] = cleanApp
+                if (cleanPkg != null) payload["packageName"] = cleanPkg
+                if (cleanUrl != null) payload["mediaUrl"] = cleanUrl
+                if (cleanId != null) payload["mediaId"] = cleanId
+                ref.set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateWatchPartyPlayback(
+        coupleId: String,
+        playbackState: WatchPartyPlaybackState,
+        positionMs: Long,
+        durationMs: Long? = null,
+        countdownAtMs: Long? = null,
+        clearCountdown: Boolean = false
+    ): Result<Unit> {
+        val path = "couples/$coupleId/watchParty/room"
+        return try {
+            val uid = requireUserId()
+            val updates = mutableMapOf<String, Any>(
+                "playbackState" to playbackState.name,
+                "positionMs" to positionMs.coerceIn(0L, 86_400_000L),
+                "lastActionByUid" to uid,
+                "lastActionSeq" to FieldValue.increment(1L),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (durationMs != null && durationMs >= 0L) {
+                updates["durationMs"] = durationMs.coerceIn(0L, 86_400_000L)
+            }
+            when {
+                countdownAtMs != null && countdownAtMs >= 0L -> updates["countdownAtMs"] = countdownAtMs
+                clearCountdown -> updates["countdownAtMs"] = FieldValue.delete()
+            }
+            db.document(path).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendWatchPartyReaction(coupleId: String, emoji: String): Result<Unit> {
+        val path = "couples/$coupleId/watchParty/room"
+        return try {
+            val uid = requireUserId()
+            val cleanEmoji = emoji.trim().take(16).ifBlank { "❤️" }
+            db.document(path).update(
+                mapOf(
+                    "reactionEmoji" to cleanEmoji,
+                    "reactionSenderUid" to uid,
+                    "reactionSeq" to FieldValue.increment(1L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun endWatchParty(coupleId: String): Result<Unit> {
+        val path = "couples/$coupleId/watchParty/room"
+        return try {
+            val uid = requireUserId()
+            val coupleRef = db.collection("couples").document(coupleId)
+            val chatSnap = runCatching {
+                coupleRef.collection("watchPartyChat")
+                    .whereArrayContains("memberUids", uid)
+                    .limit(100)
+                    .get()
+                    .await()
+            }.getOrNull()
+            val batch = db.batch()
+            chatSnap?.documents?.forEach { batch.delete(it.reference) }
+            batch.delete(coupleRef.collection("watchParty").document("room"))
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeWatchPartyChat(coupleId: String, userId: String): Flow<List<WatchPartyChatMessage>> = flow {
+        val path = "couples/$coupleId/watchPartyChat"
+        emitAll(
+            db.collection("couples").document(coupleId).collection("watchPartyChat")
+                .whereArrayContains("memberUids", userId)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(40)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        WatchPartyChatMessage::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).reversed()
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.LIST, path, userId)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun sendWatchPartyChat(
+        couple: CoupleSpace,
+        senderName: String,
+        body: String
+    ): Result<Unit> {
+        val cleanBody = body.trim().take(400)
+        if (cleanBody.isEmpty()) return Result.success(Unit)
+        var path = "couples/${couple.id}/watchPartyChat"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("couples").document(couple.id)
+                .collection("watchPartyChat").document()
+            path = ref.path
+            val memberUids = resolveFreshMemberUids(couple)
+            val payload = mapOf(
+                "coupleId" to couple.id,
+                "senderUid" to uid,
+                "senderName" to senderName.trim().take(60).ifBlank { "My Love" },
+                "memberUids" to memberUids,
+                "body" to cleanBody,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     // --- Privacy teardown on sign out (PDF page 67 fix!) ---
 
     suspend fun clearAllSharingOnSignOut(coupleId: String?) {
@@ -1683,6 +1935,9 @@ class JustUsRepository(private val db: FirebaseFirestore) {
                         "nowPlayingTitle" to FieldValue.delete(),
                         "nowPlayingArtist" to FieldValue.delete(),
                         "nowPlayingApp" to FieldValue.delete(),
+                        "nowPlayingPackage" to FieldValue.delete(),
+                        "nowPlayingPositionMs" to FieldValue.delete(),
+                        "nowPlayingDurationMs" to FieldValue.delete(),
                         "nowPlayingUpdatedAt" to FieldValue.delete(),
                         "typing" to false,
                         "updatedAt" to FieldValue.serverTimestamp()

@@ -72,6 +72,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.PlayArrow
 import com.example.data.CallType
 import com.example.data.ChatMessage
 import com.example.data.CoupleFunData
@@ -85,6 +87,7 @@ import com.example.data.MediaUtils
 import com.example.data.MemoryItem
 import com.example.data.SpecialDate
 import com.example.data.UserProfile
+import com.example.data.WatchPartySession
 import com.example.ui.components.OverlappingCoupleAvatars
 import com.example.ui.components.PairingRequiredCard
 import com.example.ui.components.RomanticGlowBackground
@@ -120,6 +123,9 @@ fun HomeScreen(
     onNavigateToTab: (String) -> Unit,
     onOpenDoodle: () -> Unit = {},
     onOpenGames: () -> Unit = {},
+    activeWatchParty: WatchPartySession? = null,
+    onOpenWatchParty: () -> Unit = {},
+    onListenToPartner: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val myName = profile?.displayName?.ifBlank { "You" } ?: "You"
@@ -798,6 +804,34 @@ fun HomeScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    if (musicFresh) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .clickable { onListenToPartner() }
+                                                .testTag("home_listen_along_btn")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PlayArrow,
+                                                    contentDescription = "Listen to partner's song",
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = "Listen",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                                 if (musicFresh && actFresh && !partner?.activityLabel.isNullOrBlank()) {
                                     Spacer(Modifier.height(6.dp))
@@ -840,6 +874,13 @@ fun HomeScreen(
                                     modifier = Modifier.weight(1f).testTag("tile_games")
                                 )
                             }
+                            FeatureTile(
+                                title = if (activeWatchParty != null) "LIVE · Watch & Listen" else "Watch & Listen",
+                                subtitle = activeWatchParty?.title ?: "Teleparty, YouTube, Netflix & Spotify together",
+                                icon = Icons.Rounded.Movie,
+                                onClick = onOpenWatchParty,
+                                modifier = Modifier.fillMaxWidth().testTag("tile_watch_party")
+                            )
                             Text(
                                 text = "Quick actions",
                                 style = MaterialTheme.typography.titleMedium,

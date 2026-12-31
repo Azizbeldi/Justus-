@@ -405,12 +405,21 @@ class JustUsBackgroundSyncService : Service() {
                         val title = track?.title.orEmpty()
                         val artist = track?.artist.orEmpty()
                         val appName = track?.appName.orEmpty()
-                        val musicKey = "$title|$artist|$appName"
+                        val pkgName = track?.packageName.orEmpty()
+                        val musicKey = "$title|$artist|$appName|$pkgName"
                         val shouldRefreshHeartbeat = musicKey.isNotEmpty() && title.isNotEmpty() && (now - lastBgMusicSentAt) > 10 * 60 * 1000L
                         if (musicKey != lastBgMusicKey || shouldRefreshHeartbeat) {
                             lastBgMusicKey = musicKey
                             lastBgMusicSentAt = now
-                            repo.updateNowPlaying(coupleId, title, artist, appName)
+                            repo.updateNowPlaying(
+                                coupleId = coupleId,
+                                title = title,
+                                artist = artist,
+                                appName = appName,
+                                packageName = pkgName,
+                                positionMs = track?.positionMs ?: 0L,
+                                durationMs = track?.durationMs ?: 0L
+                            )
                         }
                     }
                     if (prefs.autoActivityEnabled && ActivityDetectionHelper.hasUsageAccess(applicationContext)) {

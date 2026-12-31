@@ -879,5 +879,218 @@ test("Solo space deletion and switching into partner space both succeed while ou
   await assertFails(bobDb.collection("couples").doc("solo_alice").delete());
 });
 
+test("Watch & Listen Party room, live chat, anti-spoof, and enriched now-playing enforced", async () => {
+  await seedPairedCouple();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const now = new Date(Date.now() - 1000);
 
+  // Enriched now-playing metadata (package + position + duration)
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("members").doc(ALICE_UID).update({
+      nowPlayingTitle: "Sunset Lover",
+      nowPlayingArtist: "Petit Biscuit",
+      nowPlayingApp: "Spotify",
+      nowPlayingPackage: "com.spotify.music",
+      nowPlayingPositionMs: 42000,
+      nowPlayingDurationMs: 210000,
+      nowPlayingUpdatedAt: now,
+      updatedAt: now,
+    })
+  );
+  // Out-of-range duration rejected
+  await assertFails(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("members").doc(ALICE_UID).update({
+      nowPlayingDurationMs: 999999999,
+      updatedAt: now,
+    })
+  );
 
+  // Outsider denied even when room does not exist
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("watchParty").doc("room").get()
+  );
+  // Member can read non-existent room doc
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("watchParty").doc("room").get()
+  );
+
+  // Alice creates a synced YouTube watch party room
+  const roomRef = aliceDb.collection("couples").doc(COUPLE_ID).collection("watchParty").doc("room");
+  await assertSucceeds(
+    roomRef.set({
+      coupleId: COUPLE_ID,
+      hostUid: ALICE_UID,
+      hostName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      sourceType: "YOUTUBE",
+      mediaUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      mediaId: "dQw4w9WgXcQ",
+      title: "Movie night trailer",
+      appName: "YouTube",
+      packageName: "com.google.android.youtube",
+      playbackState: "PLAYING",
+      positionMs: 0,
+      durationMs: 212000,
+      lastActionByUid: ALICE_UID,
+      lastActionSeq: 1,
+      reactionSeq: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob can pause/seek and send an emoji reaction as himself
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("watchParty").doc("room").update({
+      playbackState: "PAUSED",
+      positionMs: 35000,
+      lastActionByUid: BOB_UID,
+      lastActionSeq: 2,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("watchParty").doc("room").update({
+      reactionEmoji: "🍿",
+      reactionSenderUid: BOB_UID,
+      reactionSeq: 1,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Anti-spoof: Bob cannot forge lastActionByUid or reactionSenderUid as Alice
+  await assertFails(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("watchParty").doc("room").update({
+      playbackState: "PLAYING",
+      positionMs: 40000,
+      lastActionByUid: ALICE_UID,
+      lastActionSeq: 3,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("watchParty").doc("room").update({
+      reactionEmoji: "❤️",
+      reactionSenderUid: ALICE_UID,
+      reactionSeq: 2,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Outsider Eve cannot read or write the room
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("watchParty").doc("room").get()
+  );
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("watchParty").doc("room").delete()
+  );
+
+  // Watch Party Live Chat create, list query, and outsider block
+  const chatRef = bobDb.collection("couples").doc(COUPLE_ID).collection("watchPartyChat").doc("c1");
+  await assertSucceeds(
+    chatRef.set({
+      coupleId: COUPLE_ID,
+      senderUid: BOB_UID,
+      senderName: "Bob",
+      memberUids: [ALICE_UID, BOB_UID],
+      body: "Grabbing popcorn right now!",
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("watchPartyChat")
+      .where("memberUids", "array-contains", ALICE_UID).get()
+  );
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("watchPartyChat").doc("c1").get()
+  );
+  // Spoofed chat sender denied
+  await assertFails(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("watchPartyChat").doc("c_spoof").set({
+      coupleId: COUPLE_ID,
+      senderUid: ALICE_UID,
+      senderName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      body: "Fake!",
+      createdAt: now,
+    })
+  );
+
+  // Two-sided control: Bob switches Alice's YouTube room to a Netflix link
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("watchParty").doc("room").update({
+      hostUid: BOB_UID,
+      hostName: "Bob",
+      sourceType: "EXTERNAL_APP",
+      title: "Netflix Movie",
+      appName: "Netflix",
+      packageName: "com.netflix.mediaclient",
+      mediaUrl: "https://www.netflix.com/watch/80057281",
+      playbackState: "PAUSED",
+      positionMs: 0,
+      durationMs: 0,
+      lastActionByUid: BOB_UID,
+      lastActionSeq: 4,
+      updatedAt: new Date(Date.now() - 150),
+    })
+  );
+
+  // Two-sided control: Alice triggers 3-2-1 sync countdown on Bob's Netflix room
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("watchParty").doc("room").update({
+      playbackState: "PLAYING",
+      positionMs: 0,
+      countdownAtMs: Date.now() + 3500,
+      lastActionByUid: ALICE_UID,
+      lastActionSeq: 5,
+      updatedAt: new Date(Date.now() - 120),
+    })
+  );
+
+  // Two-sided control: Alice switches to a Spotify link, then Bob takes back control with YouTube Music
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("watchParty").doc("room").update({
+      hostUid: ALICE_UID,
+      hostName: "Alice",
+      sourceType: "EXTERNAL_APP",
+      title: "Our Song",
+      appName: "Spotify",
+      packageName: "com.spotify.music",
+      mediaUrl: "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC",
+      playbackState: "PAUSED",
+      positionMs: 0,
+      durationMs: 210000,
+      lastActionByUid: ALICE_UID,
+      lastActionSeq: 6,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("watchParty").doc("room").update({
+      hostUid: BOB_UID,
+      hostName: "Bob",
+      sourceType: "YOUTUBE",
+      title: "Late Night Vibes",
+      appName: "YouTube Music",
+      packageName: "com.google.android.apps.youtube.music",
+      mediaUrl: "https://music.youtube.com/watch?v=jfKfPfyJRdk",
+      mediaId: "jfKfPfyJRdk",
+      playbackState: "PLAYING",
+      positionMs: 12000,
+      durationMs: 0,
+      lastActionByUid: BOB_UID,
+      lastActionSeq: 7,
+      updatedAt: new Date(Date.now() - 80),
+    })
+  );
+
+  // Member can end party (delete room & chat)
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("watchParty").doc("room").delete()
+  );
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("watchPartyChat").doc("c1").delete()
+  );
+});

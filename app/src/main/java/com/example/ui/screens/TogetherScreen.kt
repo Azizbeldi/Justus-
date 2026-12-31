@@ -94,6 +94,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.LinearProgressIndicator
 import com.example.data.ActivityDetectionHelper
 import com.example.data.ActivityMode
 import com.example.data.CallType
@@ -101,7 +104,9 @@ import com.example.data.CoupleMember
 import com.example.data.CoupleSpace
 import com.example.data.InstalledAppOption
 import com.example.data.LocalPrefs
+import com.example.data.MediaLaunchHelper
 import com.example.data.MediaUtils
+import com.example.data.WatchPartySession
 import com.example.ui.components.PairingRequiredCard
 import com.example.ui.components.PartnerAvatar
 import com.example.ui.components.RomanticGlowBackground
@@ -136,6 +141,9 @@ fun TogetherScreen(
     onSendTouch: (emoji: String, label: String) -> Unit = { _, _ -> },
     onShowToast: (String) -> Unit,
     onOpenUsTab: () -> Unit,
+    activeWatchParty: WatchPartySession? = null,
+    onOpenWatchParty: () -> Unit = {},
+    onStartListenTogetherFromPartner: (CoupleMember) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -461,45 +469,183 @@ fun TogetherScreen(
                                     }
                                 }
 
-                                // Partner's Live Music / Now Playing card
+                                // Partner's Live Music / Now Playing card with one-tap Listen Along!
                                 if (musicFresh && partner != null) {
+                                    val estPosMs = partner.estimatedMusicPositionMs()
+                                    val durMs = partner.nowPlayingDurationMs ?: 0L
+                                    val progress = if (durMs > 0L) (estPosMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f) else 0f
                                     Surface(
                                         shape = RoundedCornerShape(18.dp),
-                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.88f),
-                                        modifier = Modifier.fillMaxWidth()
+                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.92f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                val res = MediaLaunchHelper.listenAlongToPartner(
+                                                    context = context,
+                                                    title = partner.nowPlayingTitle.orEmpty(),
+                                                    artist = partner.nowPlayingArtist.orEmpty(),
+                                                    appName = partner.nowPlayingApp.orEmpty(),
+                                                    packageName = partner.nowPlayingPackage
+                                                )
+                                                onShowToast(res.getOrElse { it.message ?: "Could not open music app" })
+                                            }
+                                            .testTag("together_listen_along_card")
                                     ) {
-                                        Row(
+                                        Column(
                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Icon(
-                                                Icons.Rounded.MusicNote,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                                modifier = Modifier.size(22.dp)
-                                            )
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "LISTENING NOW" + (partner.nowPlayingApp?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
-                                                    style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
-                                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.82f)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.MusicNote,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    modifier = Modifier.size(22.dp)
                                                 )
-                                                Text(
-                                                    text = buildString {
-                                                        append(partner.nowPlayingTitle.orEmpty())
-                                                        if (!partner.nowPlayingArtist.isNullOrBlank()) {
-                                                            append(" — ")
-                                                            append(partner.nowPlayingArtist)
-                                                        }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "LISTENING NOW" + (partner.nowPlayingApp?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                                                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
+                                                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.82f)
+                                                    )
+                                                    Text(
+                                                        text = buildString {
+                                                            append(partner.nowPlayingTitle.orEmpty())
+                                                            if (!partner.nowPlayingArtist.isNullOrBlank()) {
+                                                                append(" — ")
+                                                                append(partner.nowPlayingArtist)
+                                                            }
+                                                        },
+                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            if (durMs > 0L) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    LinearProgressIndicator(
+                                                        progress = { progress },
+                                                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        trackColor = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.16f)
+                                                    )
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Text(
+                                                            MediaLaunchHelper.formatTimeMs(estPosMs),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.7f)
+                                                        )
+                                                        Text(
+                                                            MediaLaunchHelper.formatTimeMs(durMs),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.7f)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Button(
+                                                    onClick = {
+                                                        val res = MediaLaunchHelper.listenAlongToPartner(
+                                                            context = context,
+                                                            title = partner.nowPlayingTitle.orEmpty(),
+                                                            artist = partner.nowPlayingArtist.orEmpty(),
+                                                            appName = partner.nowPlayingApp.orEmpty(),
+                                                            packageName = partner.nowPlayingPackage
+                                                        )
+                                                        onShowToast(res.getOrElse { it.message ?: "Could not open music app" })
                                                     },
-                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("together_listen_now_btn")
+                                                ) {
+                                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Listen now")
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        onStartListenTogetherFromPartner(partner)
+                                                        onOpenWatchParty()
+                                                    },
+                                                    modifier = Modifier.testTag("together_listen_sync_room_btn")
+                                                ) {
+                                                    Text("Together")
+                                                }
                                             }
                                         }
+                                    }
+                                }
+
+                                // Teleparty Watch & Listen Together room launcher
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = if (activeWatchParty != null) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenWatchParty() }
+                                        .testTag("together_watch_party_card")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Movie,
+                                            contentDescription = null,
+                                            tint = if (activeWatchParty != null) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            }
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (activeWatchParty != null) "● LIVE WATCH PARTY" else "Watch & Listen Together",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp),
+                                                color = if (activeWatchParty != null) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.primary
+                                                }
+                                            )
+                                            Text(
+                                                text = activeWatchParty?.title ?: "YouTube, Netflix, Spotify & audio in sync",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (activeWatchParty != null) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = if (activeWatchParty != null) "Join →" else "Start →",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = if (activeWatchParty != null) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            }
+                                        )
                                     }
                                 }
 

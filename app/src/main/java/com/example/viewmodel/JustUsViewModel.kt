@@ -25,6 +25,7 @@ import com.example.data.GameType
 import com.example.data.JustUsRepository
 import com.example.data.LocalPrefs
 import com.example.data.LoveTouch
+import com.example.data.MediaLaunchHelper
 import com.example.data.MemoryItem
 import com.example.data.MemorySource
 import com.example.data.MemoryType
@@ -33,6 +34,10 @@ import com.example.data.SharedDoodle
 import com.example.data.SpecialDate
 import com.example.data.UiState
 import com.example.data.UserProfile
+import com.example.data.WatchPartyChatMessage
+import com.example.data.WatchPartyPlaybackState
+import com.example.data.WatchPartySession
+import com.example.data.WatchPartySourceType
 import com.example.data.friendlyFirestoreMessage
 import com.example.notifications.JustUsBackgroundSyncService
 import com.example.notifications.JustUsNotificationManager
@@ -87,6 +92,10 @@ class JustUsViewModel(
     private var lastDoodleTimestampMs = 0L
     private var gamesBaselineReady = false
     private val lastGameUpdateMs = mutableMapOf<String, Long>()
+    private var watchPartyBaselineReady = false
+    private var lastWatchPartySeq = -1L
+    private var lastWatchPartyCreatedMs = 0L
+    private var lastWatchPartyMediaKey = ""
     private var lastRingingCallId: String? = null
     private var lastRingingCallerName: String = "Partner"
     private var lastRingingCallType: CallType = CallType.AUDIO
@@ -244,6 +253,20 @@ class JustUsViewModel(
             if (couple == null) flowOf(emptyList())
             else repository.observeGames(couple.id, currentUserId)
         }.toUiStateFlow("Failed to load couple games")
+
+    val watchParty: StateFlow<UiState<WatchPartySession?>> =
+        coupleSpace.flatMapLatest { state ->
+            val couple = (state as? UiState.Success)?.data
+            if (couple == null) flowOf(null)
+            else repository.observeWatchParty(couple.id, currentUserId)
+        }.toUiStateFlow("Failed to load watch party")
+
+    val watchPartyChat: StateFlow<UiState<List<WatchPartyChatMessage>>> =
+        coupleSpace.flatMapLatest { state ->
+            val couple = (state as? UiState.Success)?.data
+            if (couple == null) flowOf(emptyList())
+            else repository.observeWatchPartyChat(couple.id, currentUserId)
+        }.toUiStateFlow("Failed to load party chat")
 
     private val activeCallsFlow: Flow<List<CallSession>> =
         coupleSpace.flatMapLatest { state ->
@@ -420,6 +443,49 @@ class JustUsViewModel(
                             )
                         }
                     }
+                }
+            }
+        }
+        viewModelScope.launch {
+            watchParty.collect { state ->
+                val room = (state as? UiState.Success)?.data
+                if (room == null) {
+                    watchPartyBaselineReady = true
+                    lastWatchPartySeq = -1L
+                    lastWatchPartyCreatedMs = 0L
+                    lastWatchPartyMediaKey = ""
+                    return@collect
+                }
+                val createdMs = room.createdAt?.toDate()?.time ?: 0L
+                val mediaKey = "${room.sourceType}|${room.mediaId.orEmpty()}|${room.mediaUrl.orEmpty()}|${room.title}"
+                if (!watchPartyBaselineReady) {
+                    watchPartyBaselineReady = true
+                    lastWatchPartySeq = room.lastActionSeq
+                    lastWatchPartyCreatedMs = createdMs
+                    lastWatchPartyMediaKey = mediaKey
+                    return@collect
+                }
+                val mediaChangedByPartner =
+                    room.lastActionByUid != currentUserId &&
+                        mediaKey != lastWatchPartyMediaKey &&
+                        lastWatchPartyMediaKey.isNotEmpty()
+                val isNewRoomByPartner =
+                    (createdMs > lastWatchPartyCreatedMs && room.hostUid != currentUserId) ||
+                        (lastWatchPartySeq < 0L && room.hostUid != currentUserId)
+                lastWatchPartySeq = room.lastActionSeq
+                lastWatchPartyMediaKey = mediaKey
+                if (createdMs > lastWatchPartyCreatedMs) lastWatchPartyCreatedMs = createdMs
+                if (isNewRoomByPartner || mediaChangedByPartner) {
+                    val isMusic = room.parsedSourceType == WatchPartySourceType.AUDIO_URL ||
+                        room.appName.orEmpty().contains("Spotify", ignoreCase = true) ||
+                        room.appName.orEmpty().contains("Music", ignoreCase = true)
+                    JustUsNotificationManager.showWatchPartyNotification(
+                        context = appContext,
+                        partnerName = activePartnerName,
+                        title = room.title,
+                        isMusic = isMusic,
+                        prefs = activeLocalPrefs
+                    )
                 }
             }
         }
@@ -767,14 +833,229 @@ class JustUsViewModel(
         }
     }
 
-    fun updateNowPlaying(title: String, artist: String, appName: String, force: Boolean = false) {
+    fun updateNowPlaying(
+        title: String,
+        artist: String,
+        appName: String,
+        packageName: String = "",
+        positionMs: Long = 0L,
+        durationMs: Long = 0L,
+        force: Boolean = false
+    ) {
         val couple = currentCouple() ?: return
-        val key = "$title|$artist|$appName"
+        val key = "$title|$artist|$appName|$packageName"
         if (!force && key == lastSyncedMusicKey) return
         lastSyncedMusicKey = key
         viewModelScope.launch {
-            repository.updateNowPlaying(couple.id, title, artist, appName)
+            repository.updateNowPlaying(
+                coupleId = couple.id,
+                title = title,
+                artist = artist,
+                appName = appName,
+                packageName = packageName,
+                positionMs = positionMs,
+                durationMs = durationMs
+            ).onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
+        }
+    }
+
+    // --- Real-Time Watch & Listen Together (Teleparty) ---
+
+    fun startWatchPartyFromLink(rawUrl: String, titleOverride: String = "") {
+        val couple = currentCouple() ?: run {
+            _toastMessage.tryEmit("Create or join your private space on the Us tab first.")
+            return
+        }
+        val parsed = MediaLaunchHelper.parseSharedMediaLink(rawUrl, titleOverride) ?: run {
+            _toastMessage.tryEmit("Paste a valid YouTube, Netflix, Spotify, audio, or video link.")
+            return
+        }
+        viewModelScope.launch {
+            repository.startOrReplaceWatchParty(
+                couple = couple,
+                hostName = currentDisplayName(),
+                sourceType = parsed.sourceType,
+                title = parsed.title,
+                appName = parsed.appName,
+                packageName = parsed.packageName,
+                mediaUrl = parsed.mediaUrl,
+                mediaId = parsed.mediaId,
+                startPlaying = parsed.sourceType != WatchPartySourceType.EXTERNAL_APP,
+                positionMs = 0L,
+                durationMs = 0L
+            ).onSuccess {
+                _toastMessage.tryEmit("${parsed.appName} room ready! 🎉")
+            }.onFailure { err ->
+                _toastMessage.tryEmit(friendlyFirestoreMessage(err))
+            }
+        }
+    }
+
+    fun startWatchPartyExternal(
+        appName: String,
+        packageName: String?,
+        title: String,
+        artist: String = "",
+        mediaUrl: String? = null,
+        positionMs: Long = 0L,
+        durationMs: Long = 0L
+    ) {
+        val couple = currentCouple() ?: run {
+            _toastMessage.tryEmit("Create or join your private space on the Us tab first.")
+            return
+        }
+        viewModelScope.launch {
+            repository.startOrReplaceWatchParty(
+                couple = couple,
+                hostName = currentDisplayName(),
+                sourceType = WatchPartySourceType.EXTERNAL_APP,
+                title = title.ifBlank { "$appName together" },
+                artist = artist.takeIf { it.isNotBlank() },
+                appName = appName,
+                packageName = packageName?.takeIf { it.isNotBlank() },
+                mediaUrl = mediaUrl?.takeIf { it.isNotBlank() },
+                startPlaying = false,
+                positionMs = positionMs,
+                durationMs = durationMs
+            ).onSuccess {
+                _toastMessage.tryEmit("Started $appName sync room!")
+            }.onFailure { err ->
+                _toastMessage.tryEmit(friendlyFirestoreMessage(err))
+            }
+        }
+    }
+
+    fun startListenTogetherFromPartner(partner: CoupleMember) {
+        val title = partner.nowPlayingTitle.orEmpty()
+        if (title.isBlank()) {
+            _toastMessage.tryEmit("Partner isn't sharing a song right now.")
+            return
+        }
+        val appName = partner.nowPlayingApp.orEmpty().ifBlank { "Music" }
+        startWatchPartyExternal(
+            appName = appName,
+            packageName = partner.nowPlayingPackage,
+            title = title,
+            artist = partner.nowPlayingArtist.orEmpty(),
+            positionMs = partner.estimatedMusicPositionMs(),
+            durationMs = partner.nowPlayingDurationMs ?: 0L
+        )
+    }
+
+    fun setWatchPartyPlaybackState(playing: Boolean, positionMs: Long, durationMs: Long? = null) {
+        val couple = currentCouple() ?: return
+        val room = (watchParty.value as? UiState.Success)?.data ?: return
+        val next = if (playing) WatchPartyPlaybackState.PLAYING else WatchPartyPlaybackState.PAUSED
+        if (room.parsedPlaybackState == next && kotlin.math.abs(room.estimatedPositionMs() - positionMs) < 2500L) return
+        viewModelScope.launch {
+            repository.updateWatchPartyPlayback(
+                coupleId = couple.id,
+                playbackState = next,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                clearCountdown = true
+            ).onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
+        }
+    }
+
+    fun toggleWatchPartyPlayback(positionMs: Long, durationMs: Long? = null) {
+        val couple = currentCouple() ?: return
+        val room = (watchParty.value as? UiState.Success)?.data ?: return
+        val next = if (room.parsedPlaybackState == WatchPartyPlaybackState.PLAYING) {
+            WatchPartyPlaybackState.PAUSED
+        } else {
+            WatchPartyPlaybackState.PLAYING
+        }
+        viewModelScope.launch {
+            repository.updateWatchPartyPlayback(
+                coupleId = couple.id,
+                playbackState = next,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                clearCountdown = true
+            ).onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
+        }
+    }
+
+    fun seekWatchParty(positionMs: Long, durationMs: Long? = null) {
+        val couple = currentCouple() ?: return
+        val room = (watchParty.value as? UiState.Success)?.data ?: return
+        viewModelScope.launch {
+            repository.updateWatchPartyPlayback(
+                coupleId = couple.id,
+                playbackState = room.parsedPlaybackState,
+                positionMs = positionMs.coerceAtLeast(0L),
+                durationMs = durationMs
+            ).onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
+        }
+    }
+
+    fun reportWatchPartyDuration(durationMs: Long, currentPositionMs: Long) {
+        val couple = currentCouple() ?: return
+        val room = (watchParty.value as? UiState.Success)?.data ?: return
+        if (durationMs <= 0L || kotlin.math.abs(room.durationMs - durationMs) < 1500L) return
+        viewModelScope.launch {
+            repository.updateWatchPartyPlayback(
+                coupleId = couple.id,
+                playbackState = room.parsedPlaybackState,
+                positionMs = currentPositionMs.coerceAtLeast(0L),
+                durationMs = durationMs
+            )
+        }
+    }
+
+    fun triggerWatchPartyCountdown(positionMs: Long) {
+        val couple = currentCouple() ?: return
+        val targetStartAt = System.currentTimeMillis() + 3500L
+        viewModelScope.launch {
+            repository.updateWatchPartyPlayback(
+                coupleId = couple.id,
+                playbackState = WatchPartyPlaybackState.PLAYING,
+                positionMs = positionMs.coerceAtLeast(0L),
+                countdownAtMs = targetStartAt
+            ).onSuccess {
+                _toastMessage.tryEmit("3-2-1 Sync started for both of you!")
+            }.onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
+        }
+    }
+
+    fun sendWatchPartyReaction(emoji: String) {
+        val couple = currentCouple() ?: return
+        viewModelScope.launch {
+            repository.sendWatchPartyReaction(couple.id, emoji)
+        }
+    }
+
+    fun sendWatchPartyChat(body: String) {
+        val couple = currentCouple() ?: return
+        viewModelScope.launch {
+            repository.sendWatchPartyChat(couple, currentDisplayName(), body)
                 .onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
+        }
+    }
+
+    fun endWatchParty() {
+        val couple = currentCouple() ?: return
+        viewModelScope.launch {
+            repository.endWatchParty(couple.id)
+                .onSuccess { _toastMessage.tryEmit("Party ended.") }
+                .onFailure { err -> _toastMessage.tryEmit(friendlyFirestoreMessage(err)) }
+        }
+    }
+
+    fun invitePartnerToWatchParty(session: WatchPartySession) {
+        val icon = if (session.parsedSourceType == WatchPartySourceType.AUDIO_URL ||
+            session.appName.orEmpty().contains("Spotify", ignoreCase = true) ||
+            session.appName.orEmpty().contains("Music", ignoreCase = true)
+        ) "🎧" else "🍿"
+        val note = "$icon Come join me in Watch & Listen Together! Now queued: \"${session.title}\"" +
+            (session.appName?.let { " ($it)" } ?: "")
+        sendMessage(
+            type = MessageType.LOVE_NOTE,
+            body = note,
+            autoSaveToMemories = false
+        ) {
+            _toastMessage.tryEmit("Sent invite to Chat! 💌")
         }
     }
 

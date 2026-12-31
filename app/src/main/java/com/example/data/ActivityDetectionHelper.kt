@@ -40,7 +40,9 @@ data class NowPlayingInfo(
     val artist: String,
     val appName: String,
     val packageName: String,
-    val isPlaying: Boolean
+    val isPlaying: Boolean,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L
 )
 
 object ActivityDetectionHelper {
@@ -121,12 +123,16 @@ object ActivityDetectionHelper {
             ?: meta.getString(MediaMetadata.METADATA_KEY_ALBUM))
             ?.trim()?.take(100).orEmpty()
         val appLabel = if (shareAppName) resolveAppLabel(context, candidate.packageName) else "Music"
+        val posMs = (candidate.playbackState?.position ?: 0L).coerceIn(0L, 86_400_000L)
+        val durMs = meta.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceIn(0L, 86_400_000L)
         return NowPlayingInfo(
             title = title,
             artist = artist,
             appName = appLabel.take(60),
             packageName = candidate.packageName,
-            isPlaying = candidate.playbackState?.state == PlaybackState.STATE_PLAYING
+            isPlaying = candidate.playbackState?.state == PlaybackState.STATE_PLAYING,
+            positionMs = posMs,
+            durationMs = durMs
         )
     }
 

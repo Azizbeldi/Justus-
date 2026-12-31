@@ -145,6 +145,9 @@ data class CoupleMember(
     val nowPlayingTitle: String? = null,
     val nowPlayingArtist: String? = null,
     val nowPlayingApp: String? = null,
+    val nowPlayingPackage: String? = null,
+    val nowPlayingPositionMs: Long? = null,
+    val nowPlayingDurationMs: Long? = null,
     val nowPlayingUpdatedAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -164,6 +167,15 @@ data class CoupleMember(
         if (nowPlayingTitle.isNullOrBlank()) return false
         val ts = nowPlayingUpdatedAt?.toDate()?.time ?: return false
         return (nowMillis - ts) <= 15 * 60 * 1000L
+    }
+
+    fun estimatedMusicPositionMs(nowMillis: Long = System.currentTimeMillis()): Long {
+        val base = (nowPlayingPositionMs ?: 0L).coerceAtLeast(0L)
+        val ts = nowPlayingUpdatedAt?.toDate()?.time ?: return base
+        val elapsed = (nowMillis - ts).coerceAtLeast(0L)
+        val total = base + elapsed
+        val dur = nowPlayingDurationMs ?: 0L
+        return if (dur > 0L) total.coerceAtMost(dur) else total
     }
 }
 
@@ -443,4 +455,85 @@ data class CoupleGameSession(
     val parsedType: GameType get() = GameType.fromRaw(gameType)
     val parsedStatus: GameStatus get() = GameStatus.fromRaw(status)
 }
+
+enum class WatchPartySourceType(val label: String, val emoji: String) {
+    YOUTUBE("YouTube", "▶️"),
+    AUDIO_URL("Audio Stream", "🎧"),
+    VIDEO_URL("Direct Video", "🎞️"),
+    EXTERNAL_APP("Watch / Listen App", "🍿");
+
+    companion object {
+        fun fromRaw(raw: String?): WatchPartySourceType =
+            entries.firstOrNull { it.name == raw } ?: EXTERNAL_APP
+    }
+}
+
+enum class WatchPartyPlaybackState {
+    PLAYING, PAUSED, ENDED;
+
+    companion object {
+        fun fromRaw(raw: String?): WatchPartyPlaybackState =
+            entries.firstOrNull { it.name == raw } ?: PAUSED
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class WatchPartySession(
+    @DocumentId val id: String = "",
+    val coupleId: String = "",
+    val hostUid: String = "",
+    val hostName: String = "",
+    val memberUids: List<String> = emptyList(),
+    val sourceType: String = WatchPartySourceType.EXTERNAL_APP.name,
+    val mediaUrl: String? = null,
+    val mediaId: String? = null,
+    val title: String = "",
+    val artist: String? = null,
+    val appName: String? = null,
+    val packageName: String? = null,
+    val playbackState: String = WatchPartyPlaybackState.PAUSED.name,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val lastActionByUid: String = "",
+    val lastActionSeq: Long = 0L,
+    val countdownAtMs: Long? = null,
+    val reactionEmoji: String? = null,
+    val reactionSenderUid: String? = null,
+    val reactionSeq: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val parsedSourceType: WatchPartySourceType get() = WatchPartySourceType.fromRaw(sourceType)
+    val parsedPlaybackState: WatchPartyPlaybackState get() = WatchPartyPlaybackState.fromRaw(playbackState)
+
+    fun estimatedPositionMs(nowMillis: Long = System.currentTimeMillis()): Long {
+        val base = positionMs.coerceAtLeast(0L)
+        if (parsedPlaybackState != WatchPartyPlaybackState.PLAYING) return base
+        val cd = countdownAtMs
+        if (cd != null && cd > 0L) {
+            if (nowMillis < cd) return base
+            val elapsed = (nowMillis - cd).coerceAtLeast(0L)
+            val total = base + elapsed
+            return if (durationMs > 0L) total.coerceAtMost(durationMs) else total
+        }
+        val ts = updatedAt?.toDate()?.time ?: return base
+        val elapsed = (nowMillis - ts).coerceAtLeast(0L)
+        val total = base + elapsed
+        return if (durationMs > 0L) total.coerceAtMost(durationMs) else total
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class WatchPartyChatMessage(
+    @DocumentId val id: String = "",
+    val coupleId: String = "",
+    val senderUid: String = "",
+    val senderName: String = "",
+    val memberUids: List<String> = emptyList(),
+    val body: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
 

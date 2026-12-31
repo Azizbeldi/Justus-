@@ -44,6 +44,7 @@ object JustUsNotificationManager {
     const val CALL_ACTION_OPEN = "open"
     const val SCREEN_DOODLE = "doodle"
     const val SCREEN_GAMES = "games"
+    const val SCREEN_WATCH_PARTY = "watch_party"
 
     private const val ID_INCOMING_CALL = 5101
     private const val ID_MISSED_CALL = 5102
@@ -51,6 +52,7 @@ object JustUsNotificationManager {
     private const val ID_TOUCH = 5301
     private const val ID_DOODLE = 5401
     private const val ID_GAME = 5501
+    private const val ID_WATCH_PARTY = 5502
     private const val ID_TEST = 5601
 
     private fun vibTag(prefs: LocalPrefs): String =
@@ -70,6 +72,9 @@ object JustUsNotificationManager {
 
     private fun gameChannelId(style: NotifSoundStyle, prefs: LocalPrefs) =
         "justus_game_${style.name.lowercase()}_${vibTag(prefs)}"
+
+    private fun watchPartyChannelId(style: NotifSoundStyle, prefs: LocalPrefs) =
+        "justus_watch_${style.name.lowercase()}_${vibTag(prefs)}"
 
     fun isInQuietHours(prefs: LocalPrefs): Boolean {
         if (!prefs.quietHoursEnabled) return false
@@ -132,7 +137,8 @@ object JustUsNotificationManager {
             Triple(chatChannelId(prefs.notifSoundStyle, prefs), "Messages & Love Notes (${prefs.notifSoundStyle.label})", "Private partner messages and photos"),
             Triple(touchChannelId(prefs.notifSoundStyle, prefs), "Love Touches (${prefs.notifSoundStyle.label})", "Quick romantic nudges and moods"),
             Triple(doodleChannelId(prefs.notifSoundStyle, prefs), "Doodles & Widget Notes (${prefs.notifSoundStyle.label})", "Drawings and notes sent to your screen"),
-            Triple(gameChannelId(prefs.notifSoundStyle, prefs), "Couple Games (${prefs.notifSoundStyle.label})", "Turn updates and match reveals")
+            Triple(gameChannelId(prefs.notifSoundStyle, prefs), "Couple Games (${prefs.notifSoundStyle.label})", "Turn updates and match reveals"),
+            Triple(watchPartyChannelId(prefs.notifSoundStyle, prefs), "Watch & Listen Party (${prefs.notifSoundStyle.label})", "Invites to watch or listen together in sync")
         ).forEach { (id, name, desc) ->
             nm.createNotificationChannel(
                 NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH).apply {
@@ -405,6 +411,32 @@ object JustUsNotificationManager {
             .setContentIntent(openIntent)
             .build()
         runCatching { nm.notify(ID_GAME, notification) }
+        if (prefs.vibrationEnabled) JustUsSoundManager.pulseShortVibration(context, prefs.vibrationPattern)
+    }
+
+    fun showWatchPartyNotification(
+        context: Context,
+        partnerName: String,
+        title: String,
+        isMusic: Boolean,
+        prefs: LocalPrefs
+    ) {
+        if (!prefs.notificationsEnabled || !areNotificationsAllowed(context)) return
+        if (isInQuietHours(prefs)) return
+        ensureChannels(context, prefs)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val openIntent = buildLaunchPendingIntent(context, requestCode = 52, openScreen = SCREEN_WATCH_PARTY)
+        val icon = if (isMusic) "🎧" else "🍿"
+        val verb = if (isMusic) "started a Listen Party" else "started a Watch Party"
+        val notification = NotificationCompat.Builder(context, watchPartyChannelId(prefs.notifSoundStyle, prefs))
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("$icon $partnerName $verb")
+            .setContentText("Tap to join in sync: $title")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .build()
+        runCatching { nm.notify(ID_WATCH_PARTY, notification) }
         if (prefs.vibrationEnabled) JustUsSoundManager.pulseShortVibration(context, prefs.vibrationPattern)
     }
 
